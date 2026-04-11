@@ -26,8 +26,7 @@
 //! serial port instance using [`serial::open`]:
 //!
 //! ```no_run
-//! # #[tokio::main]
-//! # async fn main() -> freemdu::device::Result<(), freemdu::serial::PortError> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! let mut port = freemdu::serial::open("/dev/ttyACM0")?;
 //! # Ok(())
 //! # }
@@ -58,8 +57,7 @@
 //! which identifies the device and provides access to its properties and actions:
 //!
 //! ```no_run
-//! # #[tokio::main]
-//! # async fn main() -> freemdu::device::Result<(), freemdu::serial::PortError> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
 //! let mut dev = freemdu::legacy::connect(&mut port).await?;
 //!
@@ -81,10 +79,11 @@
 //! ```no_run
 //! use freemdu::device::{Device, id629::WashingMachine};
 //!
-//! # #[tokio::main]
-//! # async fn main() -> freemdu::device::Result<(), freemdu::serial::PortError> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut machine = WashingMachine::connect(&mut port).await?;
+//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port);
+//! let id = intf.query_software_id().await?;
+//! let mut machine = WashingMachine::initialize(intf, id).await?;
 //!
 //! println!("Program type: {}", machine.query_program_type().await?);
 //! println!("Program options: {}", machine.query_program_options().await?);
@@ -101,10 +100,9 @@
 //! low-level [`Interface`](crate::legacy::diagnostic::Interface):
 //!
 //! ```no_run
-//! # #[tokio::main]
-//! # async fn main() -> freemdu::device::Result<(), freemdu::serial::PortError> {
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut intf = freemdu::legacy::diagnostic::Interface::new(port);
+//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port);
 //!
 //! println!("Software ID: {}", intf.query_software_id().await?);
 //!
@@ -140,7 +138,58 @@ extern crate alloc;
 pub mod device;
 pub mod legacy;
 
-/// Native asynchronous serial port support for [`Interface`](legacy::diagnostic::Interface).
+use core::error::Error;
+
+/// Serial port parity bit mode.
+#[derive(PartialEq, Eq, Copy, Clone, Debug)]
+pub enum PortParity {
+    /// No parity bit.
+    None,
+    /// Even parity.
+    Even,
+    /// Odd parity.
+    Odd,
+}
+
+/// An asynchronous serial port abstraction.
+///
+/// This trait represents a byte-stream serial interface with explicit
+/// configuration and asynchronous read/write semantics.
+pub trait Port {
+    /// Error type returned by all operations.
+    type Error: Error;
+
+    /// Sets the baud rate and parity bit mode of the port.
+    async fn configure(&mut self, baud_rate: u32, parity: PortParity) -> Result<(), Self::Error>;
+
+    /// Reads an exact number of bytes from the port.
+    ///
+    /// **Implementations MUST enforce a reasonable timeout on this operation.**
+    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error>;
+
+    /// Writes all bytes to the port.
+    ///
+    /// **Implementations MUST enforce a reasonable timeout on this operation.**
+    async fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error>;
+}
+
+impl<P: Port + ?Sized> Port for &mut P {
+    type Error = P::Error;
+
+    async fn configure(&mut self, baud_rate: u32, parity: PortParity) -> Result<(), Self::Error> {
+        P::configure(self, baud_rate, parity).await
+    }
+
+    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error> {
+        P::read_exact(self, buf).await
+    }
+
+    async fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error> {
+        P::write_all(self, buf).await
+    }
+}
+
+/// Native asynchronous serial port implementation.
 ///
 /// Uses the [`serial2-tokio`](https://crates.io/crates/serial2-tokio) crate.
 #[cfg(feature = "native-serial")]
@@ -148,22 +197,85 @@ pub mod legacy;
 pub mod serial {
     extern crate std;
 
-    use crate::legacy::diagnostic::Error;
-    use embedded_io_adapters::tokio_1::FromTokio;
-    use embedded_io_async::ErrorType;
+    use crate::{Port, PortParity};
+    use core::future;
+    use log::trace;
     use serial2_tokio::{Parity, SerialPort, Settings};
+    use std::{
+        io::{Error, ErrorKind, Result},
+        time::Duration,
+    };
+    use tokio::time;
 
-    /// Serial port type implementing [`Read`](embedded_io_async::Read)
-    /// and [`Write`](embedded_io_async::Write).
-    pub type Port = FromTokio<SerialPort>;
+    /// Timeout for read and write operations.
+    const TIMEOUT: Duration = Duration::from_secs(1);
 
-    /// Port-specific error type to be used as `E` for the generic [`Error<E>`] type.
-    pub type PortError = <Port as ErrorType>::Error;
+    /// Native serial port type implementing the [`Port`] trait.
+    pub type NativePort = SerialPort;
+
+    impl Port for SerialPort {
+        type Error = Error;
+
+        async fn configure(&mut self, baud_rate: u32, parity: PortParity) -> Result<()> {
+            trace!("Configuring port with baud rate {baud_rate} and parity '{parity:?}'");
+
+            let mut settings = self.get_configuration()?;
+
+            settings.set_baud_rate(baud_rate)?;
+            settings.set_parity(match parity {
+                PortParity::None => Parity::None,
+                PortParity::Even => Parity::Even,
+                PortParity::Odd => Parity::Odd,
+            });
+
+            future::ready(self.set_configuration(&settings)).await
+        }
+
+        async fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+            time::timeout(TIMEOUT, async {
+                let mut pos = 0;
+
+                while pos < buf.len() {
+                    match self.read(&mut buf[pos..]).await {
+                        Ok(0) => break,
+                        Ok(n) => pos += n,
+                        Err(err) => return Err(err),
+                    }
+                }
+
+                if pos == buf.len() {
+                    Ok(())
+                } else {
+                    Err(Error::from(ErrorKind::UnexpectedEof))
+                }
+            })
+            .await
+            .map_err(|_| Error::from(ErrorKind::TimedOut))??;
+
+            trace!("Read from port: {buf:02x?}");
+
+            Ok(())
+        }
+
+        async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+            trace!("Writing to port: {buf:02x?}");
+
+            time::timeout(TIMEOUT, async {
+                let mut n = 0;
+
+                while n < buf.len() {
+                    n += self.write(&buf[n..]).await?;
+                }
+
+                Ok(())
+            })
+            .await
+            .map_err(|_| Error::from(ErrorKind::TimedOut))?
+        }
+    }
 
     /// Opens a native serial port at the given path.
-    ///
-    /// Returns a [`Port`] that can be passed to [`Interface::new`](crate::legacy::diagnostic::Interface::new).
-    pub fn open(path: &str) -> Result<Port, Error<std::io::Error>> {
+    pub fn open(path: &str) -> Result<NativePort> {
         let port = SerialPort::open(path, |mut settings: Settings| {
             settings.set_raw();
             settings.set_baud_rate(2400)?;
@@ -174,6 +286,73 @@ pub mod serial {
 
         port.discard_buffers()?;
 
-        Ok(FromTokio::new(port))
+        Ok(port)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Port, PortParity};
+    use alloc::vec::Vec;
+    use core::convert::Infallible;
+    use log::{LevelFilter, trace};
+
+    #[derive(Debug)]
+    pub struct MockPort {
+        pub baud_rate: u32,
+        pub parity: PortParity,
+        pub write_buf: Vec<u8>,
+        read_buf: &'static [u8],
+    }
+
+    impl MockPort {
+        pub fn new(read_buf: &'static [u8]) -> Self {
+            Self {
+                baud_rate: 0,
+                parity: PortParity::None,
+                write_buf: Vec::new(),
+                read_buf,
+            }
+        }
+    }
+
+    impl Port for MockPort {
+        type Error = Infallible;
+
+        async fn configure(
+            &mut self,
+            baud_rate: u32,
+            parity: PortParity,
+        ) -> Result<(), Self::Error> {
+            trace!("Configuring port with baud rate {baud_rate} and parity '{parity:?}'");
+            self.baud_rate = baud_rate;
+            self.parity = parity;
+
+            Ok(())
+        }
+
+        async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error> {
+            let (head, tail) = self.read_buf.split_at(buf.len());
+
+            buf.copy_from_slice(head);
+            self.read_buf = tail;
+            trace!("Read from port: {buf:02x?}");
+
+            Ok(())
+        }
+
+        async fn write_all(&mut self, buf: &[u8]) -> Result<(), Self::Error> {
+            trace!("Writing to port: {buf:02x?}");
+            self.write_buf.extend_from_slice(buf);
+
+            Ok(())
+        }
+    }
+
+    pub fn init_logger() {
+        let _ = env_logger::builder()
+            .filter_level(LevelFilter::max())
+            .is_test(true)
+            .try_init();
     }
 }

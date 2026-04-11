@@ -1,5 +1,5 @@
 use clap::Parser;
-use freemdu::{legacy::diagnostic::Interface, serial::Port};
+use freemdu::{legacy::diagnostic::Interface, serial::NativePort};
 use std::{error::Error, time::Duration};
 use tokio::time;
 
@@ -27,7 +27,7 @@ struct Args {
     serial_port: String,
 }
 
-async fn try_known_keys(intf: &mut Interface<Port>) -> Result<(u16, u16), Box<dyn Error>> {
+async fn try_known_keys(intf: &mut Interface<NativePort>) -> Result<(u16, u16), Box<dyn Error>> {
     println!("Trying known access keys...");
 
     for (read_key, full_key) in KNOWN_KEYS {
@@ -41,7 +41,9 @@ async fn try_known_keys(intf: &mut Interface<Port>) -> Result<(u16, u16), Box<dy
     Err("Failed to find known key".into())
 }
 
-async fn try_key_combinations(intf: &mut Interface<Port>) -> Result<(u16, u16), Box<dyn Error>> {
+async fn try_key_combinations(
+    intf: &mut Interface<NativePort>,
+) -> Result<(u16, u16), Box<dyn Error>> {
     println!("Trying all access key combinations...");
 
     for read_key in 0x0000..=0xffff {
@@ -59,7 +61,7 @@ async fn try_key_combinations(intf: &mut Interface<Port>) -> Result<(u16, u16), 
     Err("Failed to find read access key".into())
 }
 
-async fn check_read_key(intf: &mut Interface<Port>, key: u16) -> Result<(), Box<dyn Error>> {
+async fn check_read_key(intf: &mut Interface<NativePort>, key: u16) -> Result<(), Box<dyn Error>> {
     println!("Checking read access key: {key:04x}");
 
     while let Err(err) = time::timeout(UNLOCK_TIMEOUT, async {
@@ -79,7 +81,7 @@ async fn check_read_key(intf: &mut Interface<Port>, key: u16) -> Result<(), Box<
 }
 
 async fn check_both_keys(
-    intf: &mut Interface<Port>,
+    intf: &mut Interface<NativePort>,
     read_key: u16,
     full_key: u16,
 ) -> Result<(), Box<dyn Error>> {

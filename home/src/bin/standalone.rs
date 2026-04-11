@@ -15,7 +15,6 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{self, Either};
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
 use embassy_time::{Duration, Ticker, WithTimeout};
-use embedded_io_async::ErrorType;
 use esp_alloc as _;
 use esp_backtrace as _;
 use esp_hal::{efuse, gpio::Output, peripherals::WIFI, rng::Rng, timer::timg::TimerGroup};
@@ -28,7 +27,7 @@ use freemdu::{
     device::{self, Action, ActionKind, Date, Property, PropertyKind, Value},
     legacy,
 };
-use freemdu_home::OpticalPort;
+use freemdu_home::{OpticalPort, OpticalPortError};
 use log::{error, info};
 use mcutie::{
     McutieBuilder, McutieReceiver, McutieTask, MqttMessage, PublishBytes, Publishable, Topic,
@@ -265,12 +264,7 @@ async fn trigger_action(port: &mut OpticalPort<'_>, id: &str, param: &str) -> Re
 
 async fn connect_to_device<'a, 'b>(
     port: &'a mut OpticalPort<'b>,
-) -> Result<
-    Box<
-        dyn device::Device<&'a mut OpticalPort<'b>, Error = <OpticalPort<'b> as ErrorType>::Error>
-            + 'a,
-    >,
-> {
+) -> Result<Box<dyn device::Device<&'a mut OpticalPort<'b>, Error = OpticalPortError> + 'a>> {
     let dev = legacy::connect(port)
         .with_timeout(DEVICE_TIMEOUT)
         .await

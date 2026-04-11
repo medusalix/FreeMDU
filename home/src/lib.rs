@@ -1,11 +1,16 @@
 #![no_std]
 
-use embedded_io_async::{ErrorType, Read, ReadExactError, Write};
+use core::{
+    error::Error,
+    fmt::{Display, Formatter},
+};
+use embassy_time::{Duration, TimeoutError, Timer, WithTimeout};
 use esp_hal::{
     Async,
     gpio::{AnyPin, Input, InputConfig, Level, Output, OutputConfig},
-    uart::{Config, ConfigError, Instance, IoError, Parity, Uart},
+    uart::{Config, ConfigError, Instance, IoError, Parity, RxError, TxError, Uart},
 };
+use freemdu::{Port, PortParity};
 
 #[macro_export]
 macro_rules! num_from_env {
@@ -17,36 +22,77 @@ macro_rules! num_from_env {
     };
 }
 
-pub struct OpticalPort<'a>(Uart<'a, Async>);
-
-impl ErrorType for OpticalPort<'_> {
-    type Error = IoError;
+#[derive(Debug)]
+pub enum OpticalPortError {
+    Io(IoError),
+    Config(ConfigError),
+    Timeout,
 }
 
-impl Read for OpticalPort<'_> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+impl Display for OpticalPortError {
+    fn fmt(&self, f: &mut Formatter) -> core::fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "input/output error: {err}"),
+            Self::Config(err) => write!(f, "configuration error: {err}"),
+            Self::Timeout => write!(f, "timeout error"),
+        }
+    }
+}
+
+impl Error for OpticalPortError {}
+
+impl From<IoError> for OpticalPortError {
+    fn from(err: IoError) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<RxError> for OpticalPortError {
+    fn from(err: RxError) -> Self {
+        Self::Io(err.into())
+    }
+}
+
+impl From<TxError> for OpticalPortError {
+    fn from(err: TxError) -> Self {
+        Self::Io(err.into())
+    }
+}
+
+impl From<ConfigError> for OpticalPortError {
+    fn from(err: ConfigError) -> Self {
+        Self::Config(err)
+    }
+}
+
+impl From<TimeoutError> for OpticalPortError {
+    fn from(_err: TimeoutError) -> Self {
+        Self::Timeout
+    }
+}
+
+pub struct OpticalPort<'a> {
+    uart: Uart<'a, Async>,
+}
+
+impl OpticalPort<'_> {
+    // Timeout for read and write operations
+    const TIMEOUT: Duration = Duration::from_secs(1);
+
+    // Delay for UART configuration changes
+    const CFG_DELAY: Duration = Duration::from_millis(5);
+
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, OpticalPortError> {
         // Retry on error
         loop {
-            if let Ok(len) = self.0.read_async(buf).await {
+            if let Ok(len) = self.uart.read_async(buf).await {
                 return Ok(len);
             }
         }
     }
 
-    async fn read_exact(&mut self, mut buf: &mut [u8]) -> Result<(), ReadExactError<Self::Error>> {
-        while !buf.is_empty() {
-            let len = self.read(buf).await?;
-
-            buf = &mut buf[len..];
-        }
-
-        Ok(())
-    }
-}
-
-impl Write for OpticalPort<'_> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        let len = self.0.write_async(buf).await?;
+    pub async fn write(&mut self, buf: &[u8]) -> Result<usize, OpticalPortError> {
+        let len = self.uart.write_async(buf).await?;
 
         // Discard data that is read back by the optical receiver
         for _ in 0..len {
@@ -55,9 +101,50 @@ impl Write for OpticalPort<'_> {
 
         Ok(len)
     }
+}
 
-    async fn flush(&mut self) -> Result<(), Self::Error> {
-        Ok(self.0.flush_async().await?)
+impl Port for OpticalPort<'_> {
+    type Error = OpticalPortError;
+
+    async fn configure(&mut self, baud_rate: u32, parity: PortParity) -> Result<(), Self::Error> {
+        let parity = match parity {
+            PortParity::None => Parity::None,
+            PortParity::Even => Parity::Even,
+            PortParity::Odd => Parity::Odd,
+        };
+
+        self.uart.apply_config(
+            &Config::default()
+                .with_baudrate(baud_rate)
+                .with_parity(parity),
+        )?;
+
+        Timer::after(Self::CFG_DELAY).await;
+
+        Ok(())
+    }
+
+    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error> {
+        Ok(self
+            .uart
+            .read_exact_async(buf)
+            .with_timeout(Self::TIMEOUT)
+            .await??)
+    }
+
+    async fn write_all(&mut self, mut buf: &[u8]) -> Result<(), Self::Error> {
+        async {
+            while !buf.is_empty() {
+                match self.write(buf).await {
+                    Ok(n) => buf = &buf[n..],
+                    Err(err) => return Err(err),
+                }
+            }
+
+            Ok(())
+        }
+        .with_timeout(Self::TIMEOUT)
+        .await?
     }
 }
 
@@ -86,5 +173,5 @@ pub fn new_optical_port<'a>(uart: impl Instance + 'a) -> Result<OpticalPort<'a>,
         .with_tx(tx.into_peripheral_output().with_output_inverter(true))
         .into_async();
 
-    Ok(OpticalPort(uart))
+    Ok(OpticalPort { uart })
 }

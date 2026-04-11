@@ -1,12 +1,10 @@
 //! Old (legacy) diagnostic protocol implementation.
 
-pub use embedded_io_async;
-
+use crate::Port;
 use core::{
     fmt::{Debug, Display, Formatter},
     num::Wrapping,
 };
-use embedded_io_async::{Read, ReadExactError, Write};
 use log::trace;
 use strum::FromRepr;
 
@@ -31,8 +29,6 @@ pub enum Error<E> {
     InvalidCommand,
     /// The device returned an invalid response.
     InvalidResponse,
-    /// The port encountered an unexpected end-of-file.
-    UnexpectedEof,
     /// A port-specific input/output error.
     Io(E),
 }
@@ -44,7 +40,6 @@ impl<E: core::error::Error> Display for Error<E> {
             Self::IncorrectChecksum => write!(f, "incorrect checksum"),
             Self::InvalidCommand => write!(f, "invalid command"),
             Self::InvalidResponse => write!(f, "invalid response"),
-            Self::UnexpectedEof => write!(f, "unexpected end-of-file"),
             Self::Io(err) => write!(f, "input/output error: {err}"),
         }
     }
@@ -55,15 +50,6 @@ impl<E: core::error::Error> core::error::Error for Error<E> {}
 impl<E> From<E> for Error<E> {
     fn from(err: E) -> Self {
         Self::Io(err)
-    }
-}
-
-impl<E> From<ReadExactError<E>> for Error<E> {
-    fn from(err: ReadExactError<E>) -> Self {
-        match err {
-            ReadExactError::UnexpectedEof => Self::UnexpectedEof,
-            ReadExactError::Other(err) => Self::Io(err),
-        }
     }
 }
 
@@ -231,7 +217,7 @@ impl From<Payload<4>> for u32 {
 
 /// Diagnostic protocol interface.
 ///
-/// Requires a port that implements [`Read`] and [`Write`] for communication.
+/// Requires a port implementing the [`Port`] trait for communication.
 ///
 /// Most users should access devices through the [`device`](crate::device) module:
 ///
@@ -246,7 +232,7 @@ impl From<Payload<4>> for u32 {
 /// # Examples
 ///
 /// ```no_run
-/// # async fn example() -> freemdu::legacy::diagnostic::Result<(), freemdu::serial::PortError> {
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut port = freemdu::serial::open("/dev/ttyACM0")?;
 /// let mut intf = freemdu::legacy::diagnostic::Interface::new(port);
 ///
@@ -267,7 +253,7 @@ pub struct Interface<P> {
     chunk_size: u8,
 }
 
-impl<P: Read + Write> Interface<P> {
+impl<P: Port> Interface<P> {
     /// Constructs a new diagnostic interface.
     pub fn new(port: P) -> Self {
         Self {
@@ -511,7 +497,8 @@ impl<P: Read + Write> Interface<P> {
         // Response is sent once subroutine returns
         self.send(Request::new(Command::JumpToSubroutine, (addr & 0xffff) as u16, 0x00).into())
             .await?;
-        self.read(&mut [0x00]).await
+
+        Ok(self.port.read_exact(&mut [0x00]).await?)
     }
 
     /// Halts the device's normal operation.
@@ -613,9 +600,9 @@ impl<P: Read + Write> Interface<P> {
             let checksum = Self::compute_checksum(chunk);
             let mut resp = [0xff];
 
-            self.write(chunk).await?;
-            self.write(&[checksum]).await?;
-            self.read(&mut resp).await?;
+            self.port.write_all(chunk).await?;
+            self.port.write_all(&[checksum]).await?;
+            self.port.read_exact(&mut resp).await?;
 
             match ResponseCode::from_repr(resp[0]) {
                 Some(ResponseCode::Success) => Ok(()),
@@ -638,8 +625,8 @@ impl<P: Read + Write> Interface<P> {
         for chunk in payload.0.chunks_mut(self.chunk_size as usize) {
             let mut checksum = [0x00];
 
-            self.read(chunk).await?;
-            self.read(&mut checksum).await?;
+            self.port.read_exact(chunk).await?;
+            self.port.read_exact(&mut checksum).await?;
 
             if checksum[0] != Self::compute_checksum(chunk) {
                 return Err(Error::IncorrectChecksum);
@@ -647,7 +634,7 @@ impl<P: Read + Write> Interface<P> {
 
             // Acknowledge reception of chunk
             // Sending other response codes here aborts the transfer
-            self.write(&[ResponseCode::Success as u8]).await?;
+            self.port.write_all(&[ResponseCode::Success as u8]).await?;
         }
 
         Ok(payload)
@@ -657,51 +644,28 @@ impl<P: Read + Write> Interface<P> {
     fn compute_checksum(data: &[u8]) -> u8 {
         data.iter().map(|&x| Wrapping(x)).sum::<Wrapping<_>>().0
     }
-
-    /// Reads data from the port into the provided buffer.
-    async fn read(&mut self, buf: &mut [u8]) -> Result<(), P::Error> {
-        self.port.read_exact(buf).await?;
-        trace!("Read from port: {buf:02x?}");
-
-        Ok(())
-    }
-
-    /// Writes the provided buffer to the port.
-    async fn write(&mut self, buf: &[u8]) -> Result<(), P::Error> {
-        trace!("Write to port: {buf:02x?}");
-        self.port.write_all(buf).await?;
-
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{boxed::Box, collections::vec_deque::VecDeque};
+    use crate::tests::{MockPort, init_logger};
+    use alloc::boxed::Box;
     use core::convert::Infallible;
-    use log::LevelFilter;
-
-    fn init_logger() {
-        let _ = env_logger::builder()
-            .filter_level(LevelFilter::max())
-            .is_test(true)
-            .try_init();
-    }
 
     #[tokio::test]
     async fn lock() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.lock().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x10, 0x00, 0x00, 0x00, 0x10],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -711,16 +675,15 @@ mod tests {
     async fn query_software_id() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x75, 0x02, 0x77]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x75, 0x02, 0x77]);
+        let mut intf = Interface::new(&mut port);
         let id = intf.query_software_id().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x11, 0x00, 0x00, 0x02, 0x13, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(id, 629, "software ID should be correct");
 
         Ok(())
@@ -730,15 +693,15 @@ mod tests {
     async fn unlock_read_access() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.unlock_read_access(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x20, 0xcd, 0xab, 0x00, 0x98],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -748,15 +711,15 @@ mod tests {
     async fn unlock_smart_home_access() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.unlock_smart_home_access().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x21, 0x00, 0x00, 0x00, 0x21],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -766,18 +729,17 @@ mod tests {
     async fn read_memory() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([
+        let mut port = MockPort::new(&[
             0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad, 0x8b,
         ]);
-        let mut intf = Interface::new(&mut deque);
+        let mut intf = Interface::new(&mut port);
         let data: [u8; 10] = intf.read_memory(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x30, 0xcd, 0xab, 0x0a, 0xb2, 0x00, 0x00, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(
             data,
             [0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad],
@@ -791,21 +753,20 @@ mod tests {
     async fn read_memory_extended() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([
+        let mut port = MockPort::new(&[
             0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad,
             0x8b,
         ]);
-        let mut intf = Interface::new(&mut deque);
+        let mut intf = Interface::new(&mut port);
         let data: [u8; 10] = intf.read_memory(0x1234_abcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [
                 0x37, 0x34, 0x12, 0x00, 0x7d, 0x30, 0xcd, 0xab, 0x0a, 0xb2, 0x00, 0x00, 0x00
             ],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(
             data,
             [0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad],
@@ -819,18 +780,17 @@ mod tests {
     async fn read_eeprom() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([
+        let mut port = MockPort::new(&[
             0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad, 0x8b,
         ]);
-        let mut intf = Interface::new(&mut deque);
+        let mut intf = Interface::new(&mut port);
         let data: [u8; 10] = intf.read_eeprom(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x31, 0xcd, 0xab, 0x0a, 0xb3, 0x00, 0x00, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(
             data,
             [0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad],
@@ -844,16 +804,15 @@ mod tests {
     async fn query_max_baud_rate() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x80, 0x03, 0x83]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x80, 0x03, 0x83]);
+        let mut intf = Interface::new(&mut port);
         let rate = intf.query_max_baud_rate().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x38, 0x00, 0x00, 0x02, 0x3a, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(rate, BaudRate::Baud38400, "baud rate should be correct");
 
         Ok(())
@@ -863,15 +822,15 @@ mod tests {
     async fn unlock_full_access() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.unlock_full_access(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x32, 0xcd, 0xab, 0x00, 0xaa],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -881,8 +840,8 @@ mod tests {
     async fn write_memory() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.write_memory(
             0xabcd,
@@ -891,12 +850,12 @@ mod tests {
         .await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [
                 0x40, 0xcd, 0xab, 0x0a, 0xc2, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99,
                 0x00, 0xde, 0xad, 0x8b
             ],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -906,8 +865,8 @@ mod tests {
     async fn write_memory_extended() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.write_memory(
             0x1234_abcd,
@@ -916,12 +875,12 @@ mod tests {
         .await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [
                 0x37, 0x34, 0x12, 0x00, 0x7d, 0x40, 0xcd, 0xab, 0x0a, 0xc2, 0x11, 0x22, 0x33, 0x44,
                 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad, 0x8b
             ],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -931,8 +890,8 @@ mod tests {
     async fn write_eeprom() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.write_eeprom(
             0xabcd,
@@ -941,12 +900,12 @@ mod tests {
         .await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [
                 0x41, 0xcd, 0xab, 0x0a, 0xc3, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99,
                 0x00, 0xde, 0xad, 0x8b
             ],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -956,15 +915,15 @@ mod tests {
     async fn jump_to_subroutine() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.jump_to_subroutine(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x42, 0xcd, 0xab, 0x00, 0xba],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -974,15 +933,15 @@ mod tests {
     async fn jump_to_subroutine_extended() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.jump_to_subroutine(0x1234_abcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x37, 0x34, 0x12, 0x00, 0x7d, 0x42, 0xcd, 0xab, 0x00, 0xba],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -992,15 +951,15 @@ mod tests {
     async fn halt() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.halt().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x45, 0x00, 0x00, 0x00, 0x45],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -1010,15 +969,15 @@ mod tests {
     async fn set_baud_rate_2400() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.set_baud_rate(BaudRate::Baud2400).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x46, 0x00, 0x00, 0x00, 0x46],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -1028,15 +987,15 @@ mod tests {
     async fn set_baud_rate_9600() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.set_baud_rate(BaudRate::Baud9600).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x47, 0x00, 0x00, 0x00, 0x47],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -1046,24 +1005,23 @@ mod tests {
     async fn set_chunk_size() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([
+        let mut port = MockPort::new(&[
             0x00, 0x80, 0x80, 0x00, 0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad,
             0x35,
         ]);
-        let mut intf = Interface::new(&mut deque);
+        let mut intf = Interface::new(&mut port);
 
         intf.set_chunk_size(128).await?;
 
         let data: [u8; 10] = intf.read_memory(0xabcd).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [
                 0x4a, 0x80, 0x0, 0x1, 0xcb, 0x00, 0x30, 0xcd, 0xab, 0x0a, 0xb2, 0x00
             ],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(
             data,
             [0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad],
@@ -1077,15 +1035,15 @@ mod tests {
     async fn set_baud_rate() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x02, 0x02]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x02, 0x02]);
+        let mut intf = Interface::new(&mut port);
 
         intf.set_baud_rate(BaudRate::Baud19200).await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x4b, 0x02, 0x00, 0x01, 0x4e, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -1095,15 +1053,15 @@ mod tests {
     async fn reset() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00]);
+        let mut intf = Interface::new(&mut port);
 
         intf.reset().await?;
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x4e, 0x00, 0x00, 0x00, 0x4e],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
 
         Ok(())
@@ -1113,19 +1071,18 @@ mod tests {
     async fn send_smart_home_request() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x00, 0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00, 0x00]);
+        let mut intf = Interface::new(&mut port);
         let resp: [u8; 2] = intf
             .send_smart_home_request(0x0001, [0x00, 0x03].into())
             .await?
             .into();
 
         assert_eq!(
-            deque,
+            port.write_buf,
             [0x85, 0x01, 0x00, 0x02, 0x88, 0x00, 0x03, 0x03, 0x00],
-            "deque contents should be correct"
+            "write buffer contents should be correct"
         );
-
         assert_eq!(resp, [0x00, 0x00], "response should be correct");
 
         Ok(())
@@ -1137,8 +1094,8 @@ mod tests {
 
         init_logger();
 
-        let mut deque = VecDeque::from([]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[]);
+        let mut intf = Interface::new(&mut port);
         let res: Result<[u8; 65536], _> = Box::pin(intf.read_memory(0xabcd)).await;
 
         assert_eq!(
@@ -1162,8 +1119,8 @@ mod tests {
     async fn error_incorrect_checksum() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x01, 0x00, 0x11, 0xff]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x01, 0x00, 0x11, 0xff]);
+        let mut intf = Interface::new(&mut port);
         let res = intf.lock().await;
 
         assert_eq!(
@@ -1187,8 +1144,8 @@ mod tests {
     async fn error_invalid_command() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0x02]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0x02]);
+        let mut intf = Interface::new(&mut port);
         let res = intf.lock().await;
 
         assert_eq!(
@@ -1204,31 +1161,14 @@ mod tests {
     async fn error_unknown_response_code() -> Result<(), Infallible> {
         init_logger();
 
-        let mut deque = VecDeque::from([0xff]);
-        let mut intf = Interface::new(&mut deque);
+        let mut port = MockPort::new(&[0xff]);
+        let mut intf = Interface::new(&mut port);
         let res = intf.halt().await;
 
         assert_eq!(
             res.unwrap_err(),
             Error::InvalidResponse,
             "result should be invalid response error"
-        );
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn error_unexpected_eof() -> Result<(), Infallible> {
-        init_logger();
-
-        let mut deque = VecDeque::from([0x00]);
-        let mut intf = Interface::new(&mut deque);
-        let res: Result<[u8; 5], _> = intf.read_memory(0xabcd).await;
-
-        assert_eq!(
-            res.unwrap_err(),
-            Error::UnexpectedEof,
-            "result should be unexpected end-of-file error"
         );
 
         Ok(())

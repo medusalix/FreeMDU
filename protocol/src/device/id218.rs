@@ -2,15 +2,18 @@
 //!
 //! Supports appliances with software ID 218, which typically use an EDPW 213 board or similar.
 //!
-//! A washing machine instance can be obtained using [`WashingMachine::connect`],
+//! A washing machine instance can be obtained using [`WashingMachine::initialize`],
 //! giving access to all device-specific methods the appliance offers.
 //!
 //! Alternatively, use [`legacy::connect`](crate::legacy::connect) to automatically detect
 //! the device's software ID and return an appropriate device instance.
 
-use crate::device::{
-    Action, ActionKind, ActionParameters, Device, DeviceKind, Error, Fault, Interface, Property,
-    PropertyKind, Result, Value, private, utils,
+use crate::{
+    Port,
+    device::{
+        Action, ActionKind, ActionParameters, Device, DeviceKind, Error, Fault, Interface,
+        Property, PropertyKind, Result, Value, private, utils,
+    },
 };
 use alloc::{
     boxed::Box,
@@ -18,7 +21,6 @@ use alloc::{
 };
 use bitflags_derive::{FlagsDebug, FlagsDisplay, FlagsFromStr};
 use core::{str, time::Duration};
-use embedded_io_async::{Read, Write};
 use strum::{Display, EnumString, FromRepr, VariantNames};
 
 macro_rules! compatible_software_ids {
@@ -480,11 +482,15 @@ pub struct WashingMachine<P> {
     software_id: u16,
 }
 
-impl<P: Read + Write> WashingMachine<P> {
-    pub(crate) async fn initialize(
-        mut intf: Interface<P>,
-        software_id: u16,
-    ) -> Result<Self, P::Error> {
+impl<P: Port> WashingMachine<P> {
+    /// Initializes the diagnostic session and constructs a machine instance.
+    ///
+    /// The software ID must be compatible with this device implementation.
+    pub async fn initialize(mut intf: Interface<P>, software_id: u16) -> Result<Self, P::Error> {
+        if !matches!(software_id, compatible_software_ids!()) {
+            return Err(Error::UnknownSoftwareId(software_id));
+        }
+
         intf.unlock_read_access(0x43ea).await?;
         intf.unlock_full_access(0x1f02).await?;
 
@@ -768,18 +774,8 @@ impl<P: Read + Write> WashingMachine<P> {
 }
 
 #[async_trait::async_trait(?Send)]
-impl<P: Read + Write> Device<P> for WashingMachine<P> {
+impl<P: Port> Device<P> for WashingMachine<P> {
     type Error = P::Error;
-
-    async fn connect(port: P) -> Result<Self, P::Error> {
-        let mut intf = Interface::new(port);
-        let id = intf.query_software_id().await?;
-
-        match id {
-            compatible_software_ids!() => Self::initialize(intf, id).await,
-            _ => Err(Error::UnknownSoftwareId(id)),
-        }
-    }
 
     fn interface(&mut self) -> &mut Interface<P> {
         &mut self.intf
@@ -835,7 +831,7 @@ impl<P: Read + Write> Device<P> for WashingMachine<P> {
         ]
     }
 
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error> {
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error> {
         match *prop {
             // General
             PROP_ROM_CODE => Ok(self.query_rom_code().await?.into()),
@@ -880,7 +876,7 @@ impl<P: Read + Write> Device<P> for WashingMachine<P> {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), P::Error> {
+    ) -> Result<(), Self::Error> {
         match *action {
             ACTION_SET_PROGRAM_OPTIONS => match param {
                 Some(s) => self.set_program_options(s.parse()?).await,

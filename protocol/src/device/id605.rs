@@ -2,20 +2,22 @@
 //!
 //! Supports appliances with software ID 605, which typically use an EGPL 542-C board or similar.
 //!
-//! A dishwasher instance can be obtained using [`Dishwasher::connect`],
+//! A dishwasher instance can be obtained using [`Dishwasher::initialize`],
 //! giving access to all device-specific methods the appliance offers.
 //!
 //! Alternatively, use [`legacy::connect`](crate::legacy::connect) to automatically detect
 //! the device's software ID and return an appropriate device instance.
 
-use crate::device::{
-    Action, ActionKind, Date, Device, DeviceKind, Error, Fault, Interface, Property, PropertyKind,
-    Result, Value, private, utils,
+use crate::{
+    Port,
+    device::{
+        Action, ActionKind, Date, Device, DeviceKind, Error, Fault, Interface, Property,
+        PropertyKind, Result, Value, private, utils,
+    },
 };
 use alloc::{boxed::Box, string::ToString};
 use bitflags_derive::{FlagsDebug, FlagsDisplay};
 use core::str;
-use embedded_io_async::{Read, Write};
 use strum::{Display, FromRepr};
 
 macro_rules! compatible_software_ids {
@@ -329,11 +331,15 @@ pub struct Dishwasher<P> {
     software_id: u16,
 }
 
-impl<P: Read + Write> Dishwasher<P> {
-    pub(crate) async fn initialize(
-        mut intf: Interface<P>,
-        software_id: u16,
-    ) -> Result<Self, P::Error> {
+impl<P: Port> Dishwasher<P> {
+    /// Initializes the diagnostic session and constructs a machine instance.
+    ///
+    /// The software ID must be compatible with this device implementation.
+    pub async fn initialize(mut intf: Interface<P>, software_id: u16) -> Result<Self, P::Error> {
+        if !matches!(software_id, compatible_software_ids!()) {
+            return Err(Error::UnknownSoftwareId(software_id));
+        }
+
         intf.unlock_read_access(0x1234).await?;
         intf.unlock_full_access(0x5678).await?;
 
@@ -524,18 +530,8 @@ impl<P: Read + Write> Dishwasher<P> {
 }
 
 #[async_trait::async_trait(?Send)]
-impl<P: Read + Write> Device<P> for Dishwasher<P> {
+impl<P: Port> Device<P> for Dishwasher<P> {
     type Error = P::Error;
-
-    async fn connect(port: P) -> Result<Self, P::Error> {
-        let mut intf = Interface::new(port);
-        let id = intf.query_software_id().await?;
-
-        match id {
-            compatible_software_ids!() => Self::initialize(intf, id).await,
-            _ => Err(Error::UnknownSoftwareId(id)),
-        }
-    }
 
     fn interface(&mut self) -> &mut Interface<P> {
         &mut self.intf
@@ -578,7 +574,7 @@ impl<P: Read + Write> Device<P> for Dishwasher<P> {
         &[ACTION_START_PROGRAM]
     }
 
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error> {
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error> {
         match *prop {
             // General
             PROP_MANUFACTURING_DATE => Ok(self.query_manufacturing_date().await?.into()),
@@ -621,7 +617,7 @@ impl<P: Read + Write> Device<P> for Dishwasher<P> {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), P::Error> {
+    ) -> Result<(), Self::Error> {
         match *action {
             ACTION_START_PROGRAM => match param {
                 None => self.start_program().await,

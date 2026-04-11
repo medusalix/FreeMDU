@@ -1213,7 +1213,6 @@ dependencies = [
  "async-trait",
  "bitflags 2.13.2",
  "bitflags-derive",
- "embedded-io-async 0.7.0",
  "log",
  "strum 0.28.0",
 ]

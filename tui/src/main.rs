@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use clap::Parser;
-use freemdu::serial::{self, Port};
+use freemdu::serial::{self, NativePort};
 use futures::{StreamExt, future::FutureExt};
 use ratatui::{
     DefaultTerminal,
@@ -36,7 +36,7 @@ struct App {
 }
 
 impl App {
-    async fn run(&mut self, port: Port, term: &mut DefaultTerminal) -> Result<()> {
+    async fn run(&mut self, port: NativePort, term: &mut DefaultTerminal) -> Result<()> {
         let mut events = EventStream::new();
         let mut rx = Worker::start(port);
 

@@ -17,14 +17,16 @@ pub mod id605;
 pub mod id629;
 pub(super) mod utils;
 
-use crate::legacy::{self, diagnostic::Interface};
+use crate::{
+    Port,
+    legacy::{self, diagnostic::Interface},
+};
 use alloc::{boxed::Box, string::String};
 use core::{
     fmt::{Display, Formatter},
     num::TryFromIntError,
     time::Duration,
 };
-use embedded_io_async::{Read, Write};
 
 /// Result type for [`Device`] operations.
 ///
@@ -322,14 +324,14 @@ impl From<Fault> for Value {
 /// Trait implemented by all supported devices.
 ///
 /// Provides asynchronous access to device properties and actions
-/// over a diagnostic port that implements [`Read`] and [`Write`].
+/// over a diagnostic port implementing the [`Port`] trait.
 ///
 /// This trait is sealed and cannot be implemented outside this crate.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// # async fn example() -> freemdu::device::Result<(), freemdu::serial::PortError> {
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut port = freemdu::serial::open("/dev/ttyACM0")?;
 /// let mut dev = freemdu::legacy::connect(&mut port).await?;
 ///
@@ -342,24 +344,9 @@ impl From<Fault> for Value {
 /// # }
 /// ```
 #[async_trait::async_trait(?Send)]
-pub trait Device<P: Read + Write>: private::Sealed {
+pub trait Device<P: Port>: private::Sealed {
     /// Protocol-specific error.
     type Error;
-
-    /// Connects to the device via the specified port.
-    ///
-    /// This is an associated function and does not require an existing device instance.
-    /// Returns an instance of the device on success.
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::UnknownSoftwareId`] if the implementation is not compatible
-    ///   with the device's software ID.
-    ///
-    /// See the [`Device`] documentation for other errors.
-    async fn connect(port: P) -> Result<Self, Self::Error>
-    where
-        Self: Sized;
 
     /// Returns the device's software ID.
     fn software_id(&self) -> u16;

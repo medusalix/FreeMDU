@@ -2,20 +2,22 @@
 //!
 //! Supports appliances with software ID 517, which typically use an EGPL 061 board or similar.
 //!
-//! A glasswasher instance can be obtained using [`Glasswasher::connect`],
+//! A glasswasher instance can be obtained using [`Glasswasher::initialize`],
 //! giving access to all device-specific methods the appliance offers.
 //!
 //! Alternatively, use [`legacy::connect`](crate::legacy::connect) to automatically detect
 //! the device's software ID and return an appropriate device instance.
 
-use crate::device::{
-    Action, ActionKind, Device, DeviceKind, Error, Fault, Interface, Property, PropertyKind,
-    Result, Value, private, utils,
+use crate::{
+    Port,
+    device::{
+        Action, ActionKind, Device, DeviceKind, Error, Fault, Interface, Property, PropertyKind,
+        Result, Value, private, utils,
+    },
 };
 use alloc::{boxed::Box, string::ToString};
 use bitflags_derive::{FlagsDebug, FlagsDisplay};
 use core::{str, time::Duration};
-use embedded_io_async::{Read, Write};
 use strum::{Display, FromRepr};
 
 macro_rules! compatible_software_ids {
@@ -415,11 +417,15 @@ pub struct Glasswasher<P> {
     software_id: u16,
 }
 
-impl<P: Read + Write> Glasswasher<P> {
-    pub(crate) async fn initialize(
-        mut intf: Interface<P>,
-        software_id: u16,
-    ) -> Result<Self, P::Error> {
+impl<P: Port> Glasswasher<P> {
+    /// Initializes the diagnostic session and constructs a machine instance.
+    ///
+    /// The software ID must be compatible with this device implementation.
+    pub async fn initialize(mut intf: Interface<P>, software_id: u16) -> Result<Self, P::Error> {
+        if !matches!(software_id, compatible_software_ids!()) {
+            return Err(Error::UnknownSoftwareId(software_id));
+        }
+
         intf.unlock_read_access(0x8542).await?;
         intf.unlock_full_access(0x6567).await?;
 
@@ -635,18 +641,8 @@ impl<P: Read + Write> Glasswasher<P> {
 }
 
 #[async_trait::async_trait(?Send)]
-impl<P: Read + Write> Device<P> for Glasswasher<P> {
+impl<P: Port> Device<P> for Glasswasher<P> {
     type Error = P::Error;
-
-    async fn connect(port: P) -> Result<Self, P::Error> {
-        let mut intf = Interface::new(port);
-        let id = intf.query_software_id().await?;
-
-        match id {
-            compatible_software_ids!() => Self::initialize(intf, id).await,
-            _ => Err(Error::UnknownSoftwareId(id)),
-        }
-    }
 
     fn interface(&mut self) -> &mut Interface<P> {
         &mut self.intf
@@ -699,7 +695,7 @@ impl<P: Read + Write> Device<P> for Glasswasher<P> {
         &[ACTION_START_PROGRAM]
     }
 
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error> {
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error> {
         match *prop {
             // General
             PROP_MACHINE_NUMBER => Ok(self.query_machine_number().await?.into()),
@@ -767,7 +763,7 @@ impl<P: Read + Write> Device<P> for Glasswasher<P> {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), P::Error> {
+    ) -> Result<(), Self::Error> {
         match *action {
             ACTION_START_PROGRAM => match param {
                 None => self.start_program().await,

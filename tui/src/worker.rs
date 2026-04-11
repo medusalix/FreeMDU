@@ -1,8 +1,9 @@
 use anyhow::{Context, Result};
 use freemdu::{
+    Port,
     device::{self, Action, DeviceKind, Error, Property, PropertyKind, Value},
     legacy,
-    serial::{Port, PortError},
+    serial::NativePort,
 };
 use log::debug;
 use tokio::{
@@ -17,7 +18,8 @@ const DEVICE_TIMEOUT: Duration = Duration::from_secs(1);
 // Delay between device connection attempts
 const DEVICE_CONNECT_INTERVAL: Duration = Duration::from_secs(4);
 
-type Device<'a> = Box<dyn device::Device<&'a mut Port, Error = PortError> + 'a>;
+type Device<'a> =
+    Box<dyn device::Device<&'a mut NativePort, Error = <NativePort as Port>::Error> + 'a>;
 
 #[derive(Debug)]
 pub enum Request {
@@ -45,7 +47,7 @@ pub struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    pub fn start(mut port: Port) -> UnboundedReceiver<Response> {
+    pub fn start(mut port: NativePort) -> UnboundedReceiver<Response> {
         let (tx, rx) = mpsc::unbounded_channel();
 
         task::spawn_local(async move {
