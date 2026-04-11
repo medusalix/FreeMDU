@@ -5,7 +5,7 @@
 //! A glasswasher instance can be obtained using [`Glasswasher::connect`],
 //! giving access to all device-specific methods the appliance offers.
 //!
-//! Alternatively, use [`device::connect`](crate::device::connect) to automatically detect
+//! Alternatively, use [`legacy::connect`](crate::legacy::connect) to automatically detect
 //! the device's software ID and return an appropriate device instance.
 
 use crate::device::{
@@ -23,7 +23,7 @@ macro_rules! compatible_software_ids {
         517
     };
 }
-pub(super) use compatible_software_ids;
+pub(crate) use compatible_software_ids;
 
 const PROP_MACHINE_NUMBER: Property = Property {
     kind: PropertyKind::General,

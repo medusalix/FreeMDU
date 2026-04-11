@@ -23,7 +23,10 @@ use esp_radio::wifi::{
     self, AuthenticationMethodConfig, ControllerConfig, CountryInfo, Interface, OperatingClass,
     WifiController, sta::StationConfig,
 };
-use freemdu::device::{self, Action, ActionKind, Date, Property, PropertyKind, Value};
+use freemdu::{
+    device::{self, Action, ActionKind, Date, Property, PropertyKind, Value},
+    legacy,
+};
 use freemdu_home::OpticalPort;
 use log::{error, info};
 use mcutie::{
@@ -262,7 +265,7 @@ async fn trigger_action(port: &mut OpticalPort<'_>, id: &str, param: &str) -> Re
 async fn connect_to_device<'a, 'b>(
     port: &'a mut OpticalPort<'b>,
 ) -> Result<Box<dyn device::Device<&'a mut OpticalPort<'b>> + 'a>> {
-    let dev = device::connect(port)
+    let dev = legacy::connect(port)
         .with_timeout(DEVICE_TIMEOUT)
         .await
         .map_err(|err| anyhow::anyhow!("Failed to connect to device: {err:?}"))??;

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use freemdu::{
     device::{self, Action, DeviceKind, Error, Property, PropertyKind, Value},
+    legacy,
     serial::Port,
 };
 use log::debug;
@@ -50,7 +51,7 @@ impl Worker<'_> {
         task::spawn_local(async move {
             loop {
                 // Automatically reconnect in case of failure
-                match time::timeout(DEVICE_TIMEOUT, device::connect(&mut port)).await {
+                match time::timeout(DEVICE_TIMEOUT, legacy::connect(&mut port)).await {
                     Ok(Ok(dev)) => {
                         let mut worker = Worker { dev, tx: &tx };
 

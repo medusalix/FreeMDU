@@ -54,14 +54,14 @@
 //!
 //! ## Querying device properties using the high-level [`device`] module
 //!
-//! The recommended way to connect to a device is via [`device::connect`],
+//! The recommended way to connect to a device is via [`legacy::connect`],
 //! which identifies the device and provides access to its properties and actions:
 //!
 //! ```no_run
 //! # #[tokio::main]
 //! # async fn main() -> freemdu::device::Result<(), freemdu::serial::PortError> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut dev = freemdu::device::connect(&mut port).await?;
+//! let mut dev = freemdu::legacy::connect(&mut port).await?;
 //!
 //! for prop in dev.properties() {
 //!    let val = dev.query_property(prop).await?;
@@ -138,6 +138,7 @@
 extern crate alloc;
 
 pub mod device;
+pub mod legacy;
 
 pub use embedded_io_async;
 
@@ -374,7 +375,7 @@ impl From<Payload<4>> for u32 {
 ///
 /// Most users should access devices through the [`device`] module:
 ///
-/// - Use [`device::connect`] to obtain a [`device::Device`] trait object with
+/// - Use [`legacy::connect`] to obtain a [`device::Device`] trait object with
 ///   high-level methods for querying properties and triggering actions.
 /// - Alternatively, use one of the [`device`] submodules directly if you only need
 ///   support for a specific device.
