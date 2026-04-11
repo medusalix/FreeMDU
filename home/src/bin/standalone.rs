@@ -14,7 +14,7 @@ use core::fmt::Write;
 use embassy_executor::Spawner;
 use embassy_futures::select::{self, Either};
 use embassy_net::{DhcpConfig, Runner, Stack, StackResources};
-use embassy_time::{Duration, Ticker, WithTimeout};
+use embassy_time::{Duration, Ticker};
 use esp_alloc as _;
 use esp_backtrace as _;
 use esp_hal::{efuse, gpio::Output, peripherals::WIFI, rng::Rng, timer::timg::TimerGroup};
@@ -41,9 +41,6 @@ use static_cell::StaticCell;
 // Interval for publishing device properties and actions
 const DEVICE_PUBLISH_INTERVAL: Duration =
     Duration::from_secs(freemdu_home::num_from_env!("DEVICE_PUBLISH_INTERVAL", u64));
-
-// Timeout for device operations (e.g. connection)
-const DEVICE_TIMEOUT: Duration = Duration::from_secs(1);
 
 // Delay between Wi-Fi reconnection attempts
 const WIFI_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -131,9 +128,8 @@ async fn publish_device(port: &mut OpticalPort<'_>, hostname: &str) -> Result<()
     for prop in props.clone() {
         let val = dev
             .query_property(prop)
-            .with_timeout(DEVICE_TIMEOUT)
             .await
-            .map_err(|err| anyhow::anyhow!("Failed to query property: {err:?}"))??;
+            .context("Failed to query property")?;
 
         info!("Queried property {prop:?} with value {val:?}");
         vals.push(val);
@@ -255,20 +251,17 @@ async fn trigger_action(port: &mut OpticalPort<'_>, id: &str, param: &str) -> Re
         None
     };
 
-    Ok(dev
-        .trigger_action(action, param)
-        .with_timeout(DEVICE_TIMEOUT)
+    dev.trigger_action(action, param)
         .await
-        .map_err(|err| anyhow::anyhow!("Failed to trigger action: {err:?}"))??)
+        .context("Failed to trigger action")
 }
 
 async fn connect_to_device<'a, 'b>(
     port: &'a mut OpticalPort<'b>,
 ) -> Result<Box<dyn device::Device<&'a mut OpticalPort<'b>, Error = OpticalPortError> + 'a>> {
     let dev = legacy::connect(port)
-        .with_timeout(DEVICE_TIMEOUT)
         .await
-        .map_err(|err| anyhow::anyhow!("Failed to connect to device: {err:?}"))??;
+        .context("Failed to connect to device")?;
 
     info!(
         "Connected to device with kind {} and software ID {}",

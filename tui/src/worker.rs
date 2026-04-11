@@ -12,9 +12,6 @@ use tokio::{
     time::{self, Duration},
 };
 
-// Timeout for device operations (e.g. connection)
-const DEVICE_TIMEOUT: Duration = Duration::from_secs(1);
-
 // Delay between device connection attempts
 const DEVICE_CONNECT_INTERVAL: Duration = Duration::from_secs(4);
 
@@ -53,16 +50,15 @@ impl Worker<'_> {
         task::spawn_local(async move {
             loop {
                 // Automatically reconnect in case of failure
-                match time::timeout(DEVICE_TIMEOUT, legacy::connect(&mut port)).await {
-                    Ok(Ok(dev)) => {
+                match legacy::connect(&mut port).await {
+                    Ok(dev) => {
                         let mut worker = Worker { dev, tx: &tx };
 
                         if let Err(err) = worker.run().await {
                             debug!("Error running device worker: {err:#}");
                         }
                     }
-                    Ok(Err(err)) => debug!("Error connecting to device: {err:#}"),
-                    Err(_) => debug!("Device connection timed out"),
+                    Err(err) => debug!("Error connecting to device: {err:#}"),
                 }
 
                 time::sleep(DEVICE_CONNECT_INTERVAL).await;
@@ -114,7 +110,7 @@ impl Worker<'_> {
             .iter()
             .filter(|prop| prop.kind == kind)
         {
-            let val = time::timeout(DEVICE_TIMEOUT, self.dev.query_property(prop)).await??;
+            let val = self.dev.query_property(prop).await?;
 
             data.push((prop, val));
         }
@@ -125,7 +121,7 @@ impl Worker<'_> {
     }
 
     async fn trigger_action(&mut self, action: &'static Action, param: Option<&str>) -> Result<()> {
-        match time::timeout(DEVICE_TIMEOUT, self.dev.trigger_action(action, param)).await? {
+        match self.dev.trigger_action(action, param).await {
             Err(Error::InvalidArgument) => self.tx.send(Response::InvalidActionArgument(action))?,
             Err(Error::InvalidState) => self.tx.send(Response::InvalidActionState(action))?,
             res => res?,
