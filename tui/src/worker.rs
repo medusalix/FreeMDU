@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use freemdu::{
     device::{self, Action, DeviceKind, Error, Property, PropertyKind, Value},
     legacy,
-    serial::Port,
+    serial::{Port, PortError},
 };
 use log::debug;
 use tokio::{
@@ -17,7 +17,7 @@ const DEVICE_TIMEOUT: Duration = Duration::from_secs(1);
 // Delay between device connection attempts
 const DEVICE_CONNECT_INTERVAL: Duration = Duration::from_secs(4);
 
-type Device<'a> = Box<dyn device::Device<&'a mut Port> + 'a>;
+type Device<'a> = Box<dyn device::Device<&'a mut Port, Error = PortError> + 'a>;
 
 #[derive(Debug)]
 pub enum Request {

@@ -907,6 +907,8 @@ impl<P: Read + Write> WashingMachine<P> {
 
 #[async_trait::async_trait(?Send)]
 impl<P: Read + Write> Device<P> for WashingMachine<P> {
+    type Error = P::Error;
+
     async fn connect(port: P) -> Result<Self, P::Error> {
         let mut intf = Interface::new(port);
         let id = intf.query_software_id().await?;

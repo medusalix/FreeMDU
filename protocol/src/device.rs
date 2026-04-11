@@ -17,22 +17,23 @@ pub mod id605;
 pub mod id629;
 pub(super) mod utils;
 
-use crate::{Error as ProtocolError, Interface, Read, Write};
+use crate::legacy::{self, diagnostic::Interface};
 use alloc::{boxed::Box, string::String};
 use core::{
     fmt::{Display, Formatter},
     num::TryFromIntError,
     time::Duration,
 };
+use embedded_io_async::{Read, Write};
 
-/// A specialized [`Result`] type for [`Device`] operations.
+/// Result type for [`Device`] operations.
 ///
-/// Uses [`Error<E>`] as the error variant, which can include port-specific errors.
+/// Uses [`Error<E>`] as the error variant, which can include protocol-specific errors.
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 /// Error type for [`Device`] operations.
 ///
-/// The generic parameter `E` allows the error type to carry a port-specific error.
+/// The generic parameter `E` allows the error type to carry a protocol-specific error.
 ///
 /// This enum is marked `#[non_exhaustive]` to allow for future variants.
 #[non_exhaustive]
@@ -50,8 +51,8 @@ pub enum Error<E> {
     UnknownProperty,
     /// An unrecognized device action was requested.
     UnknownAction,
-    /// Generic diagnostic protocol error.
-    Protocol(ProtocolError<E>),
+    /// Legacy diagnostic protocol error.
+    LegacyProtocol(legacy::diagnostic::Error<E>),
 }
 
 impl<E: core::error::Error> Display for Error<E> {
@@ -63,24 +64,12 @@ impl<E: core::error::Error> Display for Error<E> {
             Self::UnexpectedMemoryValue => write!(f, "unexpected memory value"),
             Self::UnknownProperty => write!(f, "unknown property"),
             Self::UnknownAction => write!(f, "unknown action"),
-            Self::Protocol(err) => write!(f, "protocol error: {err}"),
+            Self::LegacyProtocol(err) => write!(f, "legacy protocol error: {err}"),
         }
     }
 }
 
 impl<E: core::error::Error> core::error::Error for Error<E> {}
-
-impl<E> From<ProtocolError<E>> for Error<E> {
-    fn from(err: ProtocolError<E>) -> Self {
-        Self::Protocol(err)
-    }
-}
-
-impl<E> From<TryFromIntError> for Error<E> {
-    fn from(_err: TryFromIntError) -> Self {
-        Self::UnexpectedMemoryValue
-    }
-}
 
 impl<E> From<bitflags::parser::ParseError> for Error<E> {
     fn from(_err: bitflags::parser::ParseError) -> Self {
@@ -91,6 +80,18 @@ impl<E> From<bitflags::parser::ParseError> for Error<E> {
 impl<E> From<strum::ParseError> for Error<E> {
     fn from(_err: strum::ParseError) -> Self {
         Self::InvalidArgument
+    }
+}
+
+impl<E> From<TryFromIntError> for Error<E> {
+    fn from(_err: TryFromIntError) -> Self {
+        Self::UnexpectedMemoryValue
+    }
+}
+
+impl<E> From<legacy::diagnostic::Error<E>> for Error<E> {
+    fn from(err: legacy::diagnostic::Error<E>) -> Self {
+        Self::LegacyProtocol(err)
     }
 }
 
@@ -325,10 +326,6 @@ impl From<Fault> for Value {
 ///
 /// This trait is sealed and cannot be implemented outside this crate.
 ///
-/// # Errors
-///
-/// - [`Error::Protocol`] for any errors during diagnostic communication.
-///
 /// # Examples
 ///
 /// ```no_run
@@ -346,6 +343,9 @@ impl From<Fault> for Value {
 /// ```
 #[async_trait::async_trait(?Send)]
 pub trait Device<P: Read + Write>: private::Sealed {
+    /// Protocol-specific error.
+    type Error;
+
     /// Connects to the device via the specified port.
     ///
     /// This is an associated function and does not require an existing device instance.
@@ -357,7 +357,7 @@ pub trait Device<P: Read + Write>: private::Sealed {
     ///   with the device's software ID.
     ///
     /// See the [`Device`] documentation for other errors.
-    async fn connect(port: P) -> Result<Self, P::Error>
+    async fn connect(port: P) -> Result<Self, Self::Error>
     where
         Self: Sized;
 
@@ -386,7 +386,7 @@ pub trait Device<P: Read + Write>: private::Sealed {
     /// - [`Error::UnknownProperty`] if the device does not support the specified property.
     ///
     /// See the [`Device`] documentation for other errors.
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error>;
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error>;
 
     /// Triggers a specified action.
     ///
@@ -405,7 +405,7 @@ pub trait Device<P: Read + Write>: private::Sealed {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), P::Error>;
+    ) -> Result<(), Self::Error>;
 
     /// Returns a mutable reference to the underlying diagnostic interface.
     fn interface(&mut self) -> &mut Interface<P>;

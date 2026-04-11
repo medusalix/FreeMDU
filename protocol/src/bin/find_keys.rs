@@ -1,5 +1,5 @@
 use clap::Parser;
-use freemdu::{Interface, serial::Port};
+use freemdu::{legacy::diagnostic::Interface, serial::Port};
 use std::{error::Error, time::Duration};
 use tokio::time;
 
