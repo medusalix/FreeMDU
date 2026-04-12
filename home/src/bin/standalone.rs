@@ -38,6 +38,9 @@ use mcutie::{
 };
 use static_cell::StaticCell;
 
+// Maximum baud rate for device communication
+const DEVICE_MAX_BAUD_RATE: u32 = 2400;
+
 // Interval for publishing device properties and actions
 const DEVICE_PUBLISH_INTERVAL: Duration =
     Duration::from_secs(freemdu_home::num_from_env!("DEVICE_PUBLISH_INTERVAL", u64));
@@ -259,7 +262,7 @@ async fn trigger_action(port: &mut OpticalPort<'_>, id: &str, param: &str) -> Re
 async fn connect_to_device<'a, 'b>(
     port: &'a mut OpticalPort<'b>,
 ) -> Result<Box<dyn Device<Error = Error<OpticalPortError>> + 'a>> {
-    let dev = legacy::connect(port)
+    let dev = legacy::connect(port, DEVICE_MAX_BAUD_RATE)
         .await
         .context("Failed to connect to device")?;
 

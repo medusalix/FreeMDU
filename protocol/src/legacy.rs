@@ -11,6 +11,8 @@ use crate::{
     legacy::diagnostic::{BaudRate, Interface},
 };
 use alloc::boxed::Box;
+use log::debug;
+use strum::IntoEnumIterator;
 
 pub mod diagnostic;
 
@@ -33,10 +35,17 @@ pub trait LegacyDevice: Device {
 
 /// Connects to a legacy device, based on the detected software ID.
 ///
+/// The connection is initially established at 2400 baud.
+/// If the device supports a higher baud rate
+/// and the specified maximum baud rate permits it,
+/// the connection is automatically upgraded.
+///
 /// Returns a boxed [`LegacyDevice`] implementation on success.
 ///
 /// # Errors
 ///
+/// - [`Error::InvalidArgument`] if the specified maximum baud rate
+///   is below the lowest valid value.
 /// - [`Error::UnknownSoftwareId`] if the device's software ID is not recognized
 ///   by any supported implementation.
 /// - [`Error::Protocol`] for any other errors during diagnostic communication.
@@ -46,17 +55,49 @@ pub trait LegacyDevice: Device {
 /// ```no_run
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-/// let mut dev = freemdu::legacy::connect(&mut port).await?;
+/// let mut dev = freemdu::legacy::connect(&mut port, 2400).await?;
 ///
 /// println!("{}, software ID {}", dev.kind(), dev.software_id());
 /// # Ok(())
 /// # }
 /// ```
-pub async fn connect<'a, P: 'a + Port>(
+pub async fn connect<'a, P: Port + 'a>(
     port: P,
+    max_baud_rate: u32,
 ) -> Result<Box<dyn LegacyDevice<Port = P, Error = diagnostic::Error<P::Error>> + 'a>, P::Error> {
-    let mut intf = Interface::new(port).await?;
+    // Reject if no baud rate variant is at or below the specified limit
+    let rate_limit = BaudRate::iter()
+        .rfind(|r| r.as_baud() <= max_baud_rate)
+        .ok_or(Error::InvalidArgument)?;
+
+    let intf = Interface::new(port).await?;
+    let dev = connect_device(intf).await?;
+    let rate = dev.max_baud_rate().min(rate_limit);
+
+    // Avoid setting the device's baud rate to 9600.
+    // This specific rate is retained across disconnects,
+    // so reconnecting requires starting at 9600 again.
+    // Higher baud rates fall back to 2400 after a timeout,
+    // which keeps the connection logic simple.
+    if rate <= BaudRate::Baud9600 {
+        return Ok(dev);
+    }
+
+    debug!("Upgrading connection to {} baud", rate.as_baud());
+
+    let mut intf = dev.into_interface();
+
+    intf.set_baud_rate(rate).await?;
+
+    connect_device(intf).await
+}
+
+async fn connect_device<'a, P: Port + 'a>(
+    mut intf: Interface<P>,
+) -> Result<Box<dyn LegacyDevice<Port = P, Error = diagnostic::Error<P::Error>> + 'a>, P::Error> {
     let id = intf.query_software_id().await?;
+
+    debug!("Found device with software ID {id}");
 
     match id {
         id218::compatible_software_ids!() => {
@@ -96,29 +137,23 @@ pub async fn connect<'a, P: 'a + Port>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        device::DeviceKind,
-        tests::{MockPort, init_logger},
-    };
+    use crate::tests::{MockPort, init_logger};
     use core::convert::Infallible;
 
     #[tokio::test]
-    async fn connect_to_device() -> Result<(), Infallible> {
+    async fn connect_2400_baud() -> Result<(), Infallible> {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x75, 0x02, 0x77, 0x00, 0x00, 0x00, 0x00]);
 
-        {
-            let dev = connect(&mut port).await?;
+        connect(&mut port, 9600).await?;
 
-            assert_eq!(dev.software_id(), 629, "software ID should be correct");
-            assert_eq!(
-                dev.kind(),
-                DeviceKind::WashingMachine,
-                "device kind should be correct"
-            );
-        }
-
+        // Baud rate of 9600 must be avoided
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud2400.as_baud(),
+            "port baud rate should be correct"
+        );
         assert_eq!(
             port.write_buf,
             [
@@ -132,11 +167,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn error_invalid_argument() -> Result<(), Infallible> {
+        init_logger();
+
+        let mut port = MockPort::new(&[]);
+        let res = connect(&mut port, 1200).await;
+
+        assert!(
+            matches!(res, Err(Error::InvalidArgument)),
+            "result should be invalid argument error"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn error_unknown_software_id() -> Result<(), Infallible> {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0xff, 0xff, 0xfe, 0x00, 0x00]);
-        let res = connect(&mut port).await;
+        let res = connect(&mut port, 2400).await;
 
         assert!(
             matches!(res, Err(Error::UnknownSoftwareId(0xffff))),

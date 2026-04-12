@@ -44,7 +44,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
     let mut port = freemdu::serial::open(&args.serial_port)?;
-    let mut intf = freemdu::legacy::connect(&mut port).await?.into_interface();
+    let mut intf = freemdu::legacy::connect(&mut port, 2400)
+        .await?
+        .into_interface();
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)

@@ -59,7 +59,7 @@
 //! ```no_run
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut dev = freemdu::legacy::connect(&mut port).await?;
+//! let mut dev = freemdu::legacy::connect(&mut port, 2400).await?;
 //!
 //! for prop in dev.properties() {
 //!    let val = dev.query_property(prop).await?;

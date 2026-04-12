@@ -6,7 +6,7 @@ use core::{
     num::Wrapping,
 };
 use log::{trace, warn};
-use strum::FromRepr;
+use strum::{EnumIter, FromRepr};
 
 /// Result type for [`Interface`] operations.
 ///
@@ -54,7 +54,7 @@ impl<E> From<E> for Error<E> {
 }
 
 /// Baud rate used by the diagnostic interface.
-#[derive(FromRepr, PartialEq, Eq, Copy, Clone, Debug)]
+#[derive(FromRepr, EnumIter, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Debug)]
 #[repr(u8)]
 pub enum BaudRate {
     /// 2400 baud.

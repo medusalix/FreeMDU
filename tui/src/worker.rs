@@ -45,7 +45,7 @@ pub fn spawn(mut port: NativePort) -> UnboundedReceiver<Response> {
     task::spawn_local(async move {
         loop {
             // Automatically reconnect in case of failure
-            match legacy::connect(&mut port).await {
+            match legacy::connect(&mut port, 2400).await {
                 Ok(dev) => {
                     let mut worker = Worker { dev, tx: &tx };
 
