@@ -81,7 +81,7 @@
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port);
+//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port).await?;
 //! let id = intf.query_software_id().await?;
 //! let mut machine = WashingMachine::initialize(intf, id).await?;
 //!
@@ -102,7 +102,7 @@
 //! ```no_run
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port);
+//! let mut intf = freemdu::legacy::diagnostic::Interface::new(&mut port).await?;
 //!
 //! println!("Software ID: {}", intf.query_software_id().await?);
 //!
@@ -278,8 +278,6 @@ pub mod serial {
     pub fn open(path: &str) -> Result<NativePort> {
         let port = SerialPort::open(path, |mut settings: Settings| {
             settings.set_raw();
-            settings.set_baud_rate(2400)?;
-            settings.set_parity(Parity::Even);
 
             Ok(settings)
         })?;

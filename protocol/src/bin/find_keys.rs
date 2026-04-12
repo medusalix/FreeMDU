@@ -111,7 +111,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
     let port = freemdu::serial::open(&args.serial_port)?;
-    let mut intf = Interface::new(port);
+    let mut intf = Interface::new(port).await?;
     let id = intf.query_software_id().await?;
 
     println!("Found device with software ID {id}");

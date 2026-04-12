@@ -55,7 +55,7 @@ pub trait LegacyDevice: Device {
 pub async fn connect<'a, P: 'a + Port>(
     port: P,
 ) -> Result<Box<dyn LegacyDevice<Port = P, Error = diagnostic::Error<P::Error>> + 'a>, P::Error> {
-    let mut intf = Interface::new(port);
+    let mut intf = Interface::new(port).await?;
     let id = intf.query_software_id().await?;
 
     match id {

@@ -1,11 +1,11 @@
 //! Old (legacy) diagnostic protocol implementation.
 
-use crate::Port;
+use crate::{Port, PortParity};
 use core::{
     fmt::{Debug, Display, Formatter},
     num::Wrapping,
 };
-use log::trace;
+use log::{trace, warn};
 use strum::FromRepr;
 
 /// Result type for [`Interface`] operations.
@@ -228,13 +228,15 @@ impl From<Payload<4>> for u32 {
 ///
 /// [`Interface`] is only intended for advanced use cases where direct,
 /// low-level access to the diagnostic protocol is required.
+/// After 3 seconds of inactivity, the device resets its protocol state,
+/// which may require constructing a new [`Interface`].
 ///
 /// # Examples
 ///
 /// ```no_run
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut port = freemdu::serial::open("/dev/ttyACM0")?;
-/// let mut intf = freemdu::legacy::diagnostic::Interface::new(port);
+/// let mut intf = freemdu::legacy::diagnostic::Interface::new(port).await?;
 ///
 /// println!("Software ID: {}", intf.query_software_id().await?);
 ///
@@ -255,11 +257,20 @@ pub struct Interface<P> {
 
 impl<P: Port> Interface<P> {
     /// Constructs a new diagnostic interface.
-    pub fn new(port: P) -> Self {
-        Self {
+    ///
+    /// Configures the serial port as required by the protocol.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Io`] if configuring the serial port fails.
+    pub async fn new(mut port: P) -> Result<Self, P::Error> {
+        port.configure(BaudRate::Baud2400.as_baud(), PortParity::Even)
+            .await?;
+
+        Ok(Self {
             port,
             chunk_size: 4, // Default size, adjustable on newer devices
-        }
+        })
     }
 
     /// Locks the diagnostic interface.
@@ -389,7 +400,7 @@ impl<P: Port> Interface<P> {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidResponse`] if the device responds with an invalid baud rate
+    /// - [`Error::InvalidResponse`] if the device responds with an invalid baud rate.
     pub async fn query_max_baud_rate(&mut self) -> Result<BaudRate, P::Error> {
         self.send(Request::new(Command::QueryMaxBaudRate, 0x0000, 0x02).into())
             .await?;
@@ -520,29 +531,44 @@ impl<P: Port> Interface<P> {
     /// This resets the device's diagnostic access level.
     /// The interface must be unlocked again after this operation
     /// to perform further diagnostic commands.
-    ///
-    /// Note that this does not change the baud rate of the current port instance.
-    /// A new [`Interface`] must be created with a port configured for the selected baud rate.
     pub async fn set_baud_rate(&mut self, rate: BaudRate) -> Result<(), P::Error> {
-        match rate {
+        let rate = match rate {
             BaudRate::Baud2400 => {
                 self.send(Request::new(Command::SetBaudRate2400, 0x0000, 0x00).into())
-                    .await
+                    .await?;
+
+                rate
             }
             BaudRate::Baud9600 => {
                 self.send(Request::new(Command::SetBaudRate9600, 0x0000, 0x00).into())
-                    .await
+                    .await?;
+
+                rate
             }
             _ => {
                 self.send(Request::new(Command::SetBaudRate, rate as u16, 0x01).into())
                     .await?;
 
                 // Device responds with actual baud rate
-                let _: u8 = self.receive().await?.into();
+                let new_rate: u8 = self.receive().await?.into();
+                let new_rate = BaudRate::from_repr(new_rate).ok_or(Error::InvalidResponse)?;
 
-                Ok(())
+                if new_rate != rate {
+                    warn!(
+                        "Baud rate {} was rejected, using {} instead",
+                        new_rate.as_baud(),
+                        rate.as_baud()
+                    );
+                }
+
+                new_rate
             }
-        }
+        };
+
+        Ok(self
+            .port
+            .configure(rate.as_baud(), PortParity::Even)
+            .await?)
     }
 
     /// Configures the diagnostic frame chunk size.
@@ -654,11 +680,33 @@ mod tests {
     use core::convert::Infallible;
 
     #[tokio::test]
+    async fn new() -> Result<(), Infallible> {
+        init_logger();
+
+        let mut port = MockPort::new(&[]);
+
+        Interface::new(&mut port).await?;
+
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud2400.as_baud(),
+            "port baud rate should be correct"
+        );
+        assert_eq!(
+            port.parity,
+            PortParity::Even,
+            "port parity should be correct"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn lock() -> Result<(), Infallible> {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.lock().await?;
 
@@ -676,7 +724,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x75, 0x02, 0x77]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let id = intf.query_software_id().await?;
 
         assert_eq!(
@@ -694,7 +742,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.unlock_read_access(0xabcd).await?;
 
@@ -712,7 +760,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.unlock_smart_home_access().await?;
 
@@ -732,7 +780,7 @@ mod tests {
         let mut port = MockPort::new(&[
             0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad, 0x8b,
         ]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let data: [u8; 10] = intf.read_memory(0xabcd).await?;
 
         assert_eq!(
@@ -757,7 +805,7 @@ mod tests {
             0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad,
             0x8b,
         ]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let data: [u8; 10] = intf.read_memory(0x1234_abcd).await?;
 
         assert_eq!(
@@ -783,7 +831,7 @@ mod tests {
         let mut port = MockPort::new(&[
             0x00, 0x11, 0x22, 0x33, 0x44, 0xaa, 0xab, 0xcd, 0xef, 0x99, 0x00, 0xde, 0xad, 0x8b,
         ]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let data: [u8; 10] = intf.read_eeprom(0xabcd).await?;
 
         assert_eq!(
@@ -805,7 +853,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x80, 0x03, 0x83]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let rate = intf.query_max_baud_rate().await?;
 
         assert_eq!(
@@ -823,7 +871,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.unlock_full_access(0xabcd).await?;
 
@@ -841,7 +889,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.write_memory(
             0xabcd,
@@ -866,7 +914,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.write_memory(
             0x1234_abcd,
@@ -891,7 +939,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.write_eeprom(
             0xabcd,
@@ -916,7 +964,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.jump_to_subroutine(0xabcd).await?;
 
@@ -934,7 +982,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.jump_to_subroutine(0x1234_abcd).await?;
 
@@ -952,7 +1000,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.halt().await?;
 
@@ -970,10 +1018,15 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.set_baud_rate(BaudRate::Baud2400).await?;
 
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud2400.as_baud(),
+            "port baud rate should be correct"
+        );
         assert_eq!(
             port.write_buf,
             [0x46, 0x00, 0x00, 0x00, 0x46],
@@ -988,10 +1041,15 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.set_baud_rate(BaudRate::Baud9600).await?;
 
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud9600.as_baud(),
+            "port baud rate should be correct"
+        );
         assert_eq!(
             port.write_buf,
             [0x47, 0x00, 0x00, 0x00, 0x47],
@@ -1009,7 +1067,7 @@ mod tests {
             0x00, 0x80, 0x80, 0x00, 0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 0x99, 0xde, 0xad,
             0x35,
         ]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.set_chunk_size(128).await?;
 
@@ -1036,13 +1094,36 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x02, 0x02]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.set_baud_rate(BaudRate::Baud19200).await?;
 
+        // Actual baud rate is identical to requested rate
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud19200.as_baud(),
+            "port baud rate should be correct"
+        );
         assert_eq!(
             port.write_buf,
             [0x4b, 0x02, 0x00, 0x01, 0x4e, 0x00],
+            "write buffer contents should be correct"
+        );
+
+        let mut port = MockPort::new(&[0x00, 0x03, 0x03]);
+        let mut intf = Interface::new(&mut port).await?;
+
+        intf.set_baud_rate(BaudRate::Baud57600).await?;
+
+        // Actual baud rate is different from requested rate
+        assert_eq!(
+            port.baud_rate,
+            BaudRate::Baud38400.as_baud(),
+            "port baud rate should be correct"
+        );
+        assert_eq!(
+            port.write_buf,
+            [0x4b, 0x04, 0x00, 0x01, 0x50, 0x00],
             "write buffer contents should be correct"
         );
 
@@ -1054,7 +1135,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
 
         intf.reset().await?;
 
@@ -1072,7 +1153,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x00, 0x00, 0x00, 0x00, 0x00]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let resp: [u8; 2] = intf
             .send_smart_home_request(0x0001, [0x00, 0x03].into())
             .await?
@@ -1095,7 +1176,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let res: Result<[u8; 65536], _> = Box::pin(intf.read_memory(0xabcd)).await;
 
         assert_eq!(
@@ -1120,7 +1201,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x01, 0x00, 0x11, 0xff]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let res = intf.lock().await;
 
         assert_eq!(
@@ -1145,7 +1226,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0x02]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let res = intf.lock().await;
 
         assert_eq!(
@@ -1162,7 +1243,7 @@ mod tests {
         init_logger();
 
         let mut port = MockPort::new(&[0xff]);
-        let mut intf = Interface::new(&mut port);
+        let mut intf = Interface::new(&mut port).await?;
         let res = intf.halt().await;
 
         assert_eq!(
