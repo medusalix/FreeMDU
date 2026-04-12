@@ -1,13 +1,13 @@
-use anyhow::{Context, Result};
+use anyhow::Context;
 use freemdu::{
-    device::{Action, Device, DeviceKind, Error, Property, PropertyKind, Value},
+    device::{Action, Device, DeviceKind, Error, Property, PropertyKind, Result, Value},
     legacy,
     serial::NativePort,
 };
 use log::debug;
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
-    task,
+    task::{self, JoinHandle},
     time::{self, Duration},
 };
 
@@ -39,65 +39,67 @@ pub struct Worker<'a, E> {
     tx: &'a UnboundedSender<Response>,
 }
 
-pub fn spawn(mut port: NativePort) -> UnboundedReceiver<Response> {
+pub fn spawn(
+    mut port: NativePort,
+    max_baud_rate: u32,
+) -> (UnboundedReceiver<Response>, JoinHandle<anyhow::Result<()>>) {
     let (tx, rx) = mpsc::unbounded_channel();
-
-    task::spawn_local(async move {
+    let handle = task::spawn_local(async move {
         loop {
             // Automatically reconnect in case of failure
-            match legacy::connect(&mut port, 2400).await {
+            match legacy::connect(&mut port, max_baud_rate).await {
                 Ok(dev) => {
                     let mut worker = Worker { dev, tx: &tx };
 
-                    if let Err(err) = worker.run().await {
-                        debug!("Error running device worker: {err:#}");
+                    match worker.run().await {
+                        Ok(()) => {}
+                        Err(Error::Protocol(err)) => {
+                            debug!("Failed to communicate with device: {err:#}");
+                        }
+                        Err(err) => return Err(err.into()),
                     }
                 }
-                Err(err) => debug!("Error connecting to device: {err:#}"),
+                Err(Error::Protocol(err)) => {
+                    debug!("Failed to connect to device: {err:#}");
+                }
+                Err(err) => return Err(err).context("Failed to connect to device"),
             }
 
             time::sleep(DEVICE_CONNECT_INTERVAL).await;
         }
     });
 
-    rx
+    (rx, handle)
 }
 
 impl<E: core::error::Error + Send + Sync + 'static> Worker<'_, E> {
-    async fn run(&mut self) -> Result<()> {
+    async fn run(&mut self) -> Result<(), E> {
         let (dev_tx, mut dev_rx) = mpsc::unbounded_channel();
 
-        self.tx.send(Response::DeviceConnected {
+        let _ = self.tx.send(Response::DeviceConnected {
             software_id: self.dev.software_id(),
             kind: self.dev.kind(),
             actions: self.dev.actions(),
             tx: dev_tx,
-        })?;
+        });
 
         // Handle incoming commands from device channel
         while let Some(cmd) = dev_rx.recv().await {
-            let res = match cmd {
-                Request::QueryProperties(kind) => self
-                    .query_properties(kind)
-                    .await
-                    .context("Failed to query properties"),
-                Request::TriggerAction(action, param) => self
-                    .trigger_action(action, param.as_deref())
-                    .await
-                    .context("Failed to trigger action"),
-            };
-
-            if res.is_err() {
-                self.tx.send(Response::DeviceDisconnected)?;
-
-                return res;
+            match cmd {
+                Request::QueryProperties(kind) => self.query_properties(kind).await,
+                Request::TriggerAction(action, param) => {
+                    self.trigger_action(action, param.as_deref()).await
+                }
             }
+            .inspect_err(|_| {
+                let _ = self.tx.send(Response::DeviceDisconnected);
+            })?;
         }
 
         Ok(())
     }
 
-    async fn query_properties(&mut self, kind: PropertyKind) -> Result<()> {
+    async fn query_properties(&mut self, kind: PropertyKind) -> Result<(), E> {
         let mut data = Vec::new();
 
         for prop in self
@@ -111,15 +113,23 @@ impl<E: core::error::Error + Send + Sync + 'static> Worker<'_, E> {
             data.push((prop, val));
         }
 
-        self.tx.send(Response::PropertiesQueried(kind, data))?;
+        let _ = self.tx.send(Response::PropertiesQueried(kind, data));
 
         Ok(())
     }
 
-    async fn trigger_action(&mut self, action: &'static Action, param: Option<&str>) -> Result<()> {
+    async fn trigger_action(
+        &mut self,
+        action: &'static Action,
+        param: Option<&str>,
+    ) -> Result<(), E> {
         match self.dev.trigger_action(action, param).await {
-            Err(Error::InvalidArgument) => self.tx.send(Response::InvalidActionArgument(action))?,
-            Err(Error::InvalidState) => self.tx.send(Response::InvalidActionState(action))?,
+            Err(Error::InvalidArgument) => {
+                let _ = self.tx.send(Response::InvalidActionArgument(action));
+            }
+            Err(Error::InvalidState) => {
+                let _ = self.tx.send(Response::InvalidActionState(action));
+            }
             res => res?,
         }
 
