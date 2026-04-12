@@ -40,7 +40,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
     let mut port = freemdu::serial::open(&args.serial_port)?;
-    let mut dev = freemdu::legacy::connect(&mut port).await?;
+    let mut intf = freemdu::legacy::connect(&mut port).await?.into_interface();
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     for addr in (args.start + offset..=args.end).step_by(0x80) {
         println!("Reading memory address {addr:08x}");
 
-        let data: [u8; 0x80] = dev.interface().read_memory(addr).await?;
+        let data: [u8; 0x80] = intf.read_memory(addr).await?;
 
         file.write_all(&data)?;
     }

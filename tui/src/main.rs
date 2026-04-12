@@ -4,10 +4,7 @@ mod session;
 mod table;
 mod worker;
 
-use crate::{
-    session::Session,
-    worker::{Response, Worker},
-};
+use crate::{session::Session, worker::Response};
 use anyhow::{Context, Result};
 use clap::Parser;
 use freemdu::serial::{self, NativePort};
@@ -38,7 +35,7 @@ struct App {
 impl App {
     async fn run(&mut self, port: NativePort, term: &mut DefaultTerminal) -> Result<()> {
         let mut events = EventStream::new();
-        let mut rx = Worker::start(port);
+        let mut rx = worker::spawn(port);
 
         while !self.should_exit {
             // Draw terminal widgets

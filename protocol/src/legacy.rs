@@ -6,24 +6,40 @@
 use crate::{
     Port,
     device::{
-        Device, Error, Result, id218, id324, id360, id419, id469, id517, id605, id629, id2088,
-        id2895,
+        self, Device, Error, id218, id324, id360, id419, id469, id517, id605, id629, id2088, id2895,
     },
-    legacy::diagnostic::Interface,
+    legacy::diagnostic::{BaudRate, Interface},
 };
 use alloc::boxed::Box;
 
 pub mod diagnostic;
 
-/// Connects to a device asynchronously, based on the detected software ID.
+/// Result type for [`LegacyDevice`] operations.
+pub type Result<T, E> = device::Result<T, diagnostic::Error<E>>;
+
+/// A device that uses the legacy diagnostic interface.
 ///
-/// Returns a boxed [`Device`] implementation on success.
+/// Extends [`Device`] with access to the maximum baud rate and the underlying interface.
+pub trait LegacyDevice: Device {
+    /// Serial port used by the interface.
+    type Port: Port;
+
+    /// Returns the maximum supported baud rate for the interface.
+    fn max_baud_rate(&self) -> BaudRate;
+
+    /// Consumes the device and returns its interface.
+    fn into_interface(self: Box<Self>) -> Interface<Self::Port>;
+}
+
+/// Connects to a legacy device, based on the detected software ID.
+///
+/// Returns a boxed [`LegacyDevice`] implementation on success.
 ///
 /// # Errors
 ///
 /// - [`Error::UnknownSoftwareId`] if the device's software ID is not recognized
 ///   by any supported implementation.
-/// - [`Error::LegacyProtocol`] for any other errors during diagnostic communication.
+/// - [`Error::Protocol`] for any other errors during diagnostic communication.
 ///
 /// # Examples
 ///
@@ -38,49 +54,41 @@ pub mod diagnostic;
 /// ```
 pub async fn connect<'a, P: 'a + Port>(
     port: P,
-) -> Result<Box<dyn Device<P, Error = P::Error> + 'a>, P::Error> {
+) -> Result<Box<dyn LegacyDevice<Port = P, Error = diagnostic::Error<P::Error>> + 'a>, P::Error> {
     let mut intf = Interface::new(port);
     let id = intf.query_software_id().await?;
 
     match id {
         id218::compatible_software_ids!() => {
-            Ok(Box::new(id218::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id218::WashingMachine::initialize(intf, id).await?) as _)
         }
         id324::compatible_software_ids!() => {
-            Ok(Box::new(id324::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id324::WashingMachine::initialize(intf, id).await?) as _)
         }
         id360::compatible_software_ids!() => {
-            Ok(Box::new(id360::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id360::WashingMachine::initialize(intf, id).await?) as _)
         }
         id419::compatible_software_ids!() => {
-            Ok(Box::new(id419::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id419::WashingMachine::initialize(intf, id).await?) as _)
         }
         id469::compatible_software_ids!() => {
-            Ok(Box::new(id469::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id469::WashingMachine::initialize(intf, id).await?) as _)
         }
         id517::compatible_software_ids!() => {
-            Ok(Box::new(id517::Glasswasher::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id517::Glasswasher::initialize(intf, id).await?) as _)
         }
         id605::compatible_software_ids!() => {
-            Ok(Box::new(id605::Dishwasher::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id605::Dishwasher::initialize(intf, id).await?) as _)
         }
         id629::compatible_software_ids!() => {
-            Ok(Box::new(id629::WashingMachine::initialize(intf, id).await?)
-                as Box<dyn Device<P, Error = P::Error>>)
+            Ok(Box::new(id629::WashingMachine::initialize(intf, id).await?) as _)
         }
-        id2088::compatible_software_ids!() => Ok(Box::new(
-            id2088::WashingMachine::initialize(intf, id).await?,
-        ) as Box<dyn Device<P, Error = P::Error>>),
-        id2895::compatible_software_ids!() => Ok(Box::new(
-            id2895::WashingMachine::initialize(intf, id).await?,
-        ) as Box<dyn Device<P, Error = P::Error>>),
+        id2088::compatible_software_ids!() => {
+            Ok(Box::new(id2088::WashingMachine::initialize(intf, id).await?) as _)
+        }
+        id2895::compatible_software_ids!() => {
+            Ok(Box::new(id2895::WashingMachine::initialize(intf, id).await?) as _)
+        }
         _ => Err(Error::UnknownSoftwareId(id)),
     }
 }

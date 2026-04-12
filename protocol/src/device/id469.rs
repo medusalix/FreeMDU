@@ -11,8 +11,12 @@
 use crate::{
     Port,
     device::{
-        Action, ActionKind, ActionParameters, Date, Device, DeviceKind, Error, Fault, Interface,
-        Property, PropertyKind, Result, Value, private, utils,
+        Action, ActionKind, ActionParameters, Date, Device, DeviceKind, Error, Fault, Property,
+        PropertyKind, Value, private, utils,
+    },
+    legacy::{
+        LegacyDevice, Result,
+        diagnostic::{self, BaudRate, Interface},
     },
 };
 use alloc::{
@@ -849,13 +853,21 @@ impl<P: Port> WashingMachine<P> {
     }
 }
 
-#[async_trait::async_trait(?Send)]
-impl<P: Port> Device<P> for WashingMachine<P> {
-    type Error = P::Error;
+impl<P: Port> LegacyDevice for WashingMachine<P> {
+    type Port = P;
 
-    fn interface(&mut self) -> &mut Interface<P> {
-        &mut self.intf
+    fn max_baud_rate(&self) -> BaudRate {
+        BaudRate::Baud9600
     }
+
+    fn into_interface(self: Box<Self>) -> Interface<Self::Port> {
+        self.intf
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl<P: Port> Device for WashingMachine<P> {
+    type Error = diagnostic::Error<P::Error>;
 
     fn software_id(&self) -> u16 {
         self.software_id
@@ -911,7 +923,7 @@ impl<P: Port> Device<P> for WashingMachine<P> {
         ]
     }
 
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error> {
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error> {
         match *prop {
             // General
             PROP_MANUFACTURING_DATE => Ok(self.query_manufacturing_date().await?.into()),
@@ -966,14 +978,20 @@ impl<P: Port> Device<P> for WashingMachine<P> {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), P::Error> {
         match *action {
             ACTION_SET_PROGRAM_OPTIONS => match param {
-                Some(s) => self.set_program_options(s.parse()?).await,
+                Some(s) => {
+                    self.set_program_options(s.parse().map_err(|_| Error::InvalidArgument)?)
+                        .await
+                }
                 None => Err(Error::InvalidArgument),
             },
             ACTION_SET_PROGRAM_SPIN_SETTING => match param {
-                Some(s) => self.set_program_spin_setting(s.parse()?).await,
+                Some(s) => {
+                    self.set_program_spin_setting(s.parse().map_err(|_| Error::InvalidArgument)?)
+                        .await
+                }
                 None => Err(Error::InvalidArgument),
             },
             ACTION_START_PROGRAM => match param {

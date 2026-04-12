@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use freemdu::{
-    Port,
-    device::{self, Action, DeviceKind, Error, Property, PropertyKind, Value},
+    device::{Action, Device, DeviceKind, Error, Property, PropertyKind, Value},
     legacy,
     serial::NativePort,
 };
@@ -14,9 +13,6 @@ use tokio::{
 
 // Delay between device connection attempts
 const DEVICE_CONNECT_INTERVAL: Duration = Duration::from_secs(4);
-
-type Device<'a> =
-    Box<dyn device::Device<&'a mut NativePort, Error = <NativePort as Port>::Error> + 'a>;
 
 #[derive(Debug)]
 pub enum Request {
@@ -38,36 +34,36 @@ pub enum Response {
     InvalidActionState(&'static Action),
 }
 
-pub struct Worker<'a> {
-    dev: Device<'a>,
+pub struct Worker<'a, E> {
+    dev: Box<dyn Device<Error = E> + 'a>,
     tx: &'a UnboundedSender<Response>,
 }
 
-impl Worker<'_> {
-    pub fn start(mut port: NativePort) -> UnboundedReceiver<Response> {
-        let (tx, rx) = mpsc::unbounded_channel();
+pub fn spawn(mut port: NativePort) -> UnboundedReceiver<Response> {
+    let (tx, rx) = mpsc::unbounded_channel();
 
-        task::spawn_local(async move {
-            loop {
-                // Automatically reconnect in case of failure
-                match legacy::connect(&mut port).await {
-                    Ok(dev) => {
-                        let mut worker = Worker { dev, tx: &tx };
+    task::spawn_local(async move {
+        loop {
+            // Automatically reconnect in case of failure
+            match legacy::connect(&mut port).await {
+                Ok(dev) => {
+                    let mut worker = Worker { dev, tx: &tx };
 
-                        if let Err(err) = worker.run().await {
-                            debug!("Error running device worker: {err:#}");
-                        }
+                    if let Err(err) = worker.run().await {
+                        debug!("Error running device worker: {err:#}");
                     }
-                    Err(err) => debug!("Error connecting to device: {err:#}"),
                 }
-
-                time::sleep(DEVICE_CONNECT_INTERVAL).await;
+                Err(err) => debug!("Error connecting to device: {err:#}"),
             }
-        });
 
-        rx
-    }
+            time::sleep(DEVICE_CONNECT_INTERVAL).await;
+        }
+    });
 
+    rx
+}
+
+impl<E: core::error::Error + Send + Sync + 'static> Worker<'_, E> {
     async fn run(&mut self) -> Result<()> {
         let (dev_tx, mut dev_rx) = mpsc::unbounded_channel();
 

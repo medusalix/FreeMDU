@@ -17,14 +17,9 @@ pub mod id605;
 pub mod id629;
 pub(super) mod utils;
 
-use crate::{
-    Port,
-    legacy::{self, diagnostic::Interface},
-};
 use alloc::{boxed::Box, string::String};
 use core::{
     fmt::{Display, Formatter},
-    num::TryFromIntError,
     time::Duration,
 };
 
@@ -53,8 +48,8 @@ pub enum Error<E> {
     UnknownProperty,
     /// An unrecognized device action was requested.
     UnknownAction,
-    /// Legacy diagnostic protocol error.
-    LegacyProtocol(legacy::diagnostic::Error<E>),
+    /// Internal protocol error.
+    Protocol(E),
 }
 
 impl<E: core::error::Error> Display for Error<E> {
@@ -66,34 +61,16 @@ impl<E: core::error::Error> Display for Error<E> {
             Self::UnexpectedMemoryValue => write!(f, "unexpected memory value"),
             Self::UnknownProperty => write!(f, "unknown property"),
             Self::UnknownAction => write!(f, "unknown action"),
-            Self::LegacyProtocol(err) => write!(f, "legacy protocol error: {err}"),
+            Self::Protocol(err) => write!(f, "protocol error: {err}"),
         }
     }
 }
 
 impl<E: core::error::Error> core::error::Error for Error<E> {}
 
-impl<E> From<bitflags::parser::ParseError> for Error<E> {
-    fn from(_err: bitflags::parser::ParseError) -> Self {
-        Self::InvalidArgument
-    }
-}
-
-impl<E> From<strum::ParseError> for Error<E> {
-    fn from(_err: strum::ParseError) -> Self {
-        Self::InvalidArgument
-    }
-}
-
-impl<E> From<TryFromIntError> for Error<E> {
-    fn from(_err: TryFromIntError) -> Self {
-        Self::UnexpectedMemoryValue
-    }
-}
-
-impl<E> From<legacy::diagnostic::Error<E>> for Error<E> {
-    fn from(err: legacy::diagnostic::Error<E>) -> Self {
-        Self::LegacyProtocol(err)
+impl<E> From<E> for Error<E> {
+    fn from(err: E) -> Self {
+        Self::Protocol(err)
     }
 }
 
@@ -323,8 +300,7 @@ impl From<Fault> for Value {
 
 /// Trait implemented by all supported devices.
 ///
-/// Provides asynchronous access to device properties and actions
-/// over a diagnostic port implementing the [`Port`] trait.
+/// Provides access to device properties and actions.
 ///
 /// This trait is sealed and cannot be implemented outside this crate.
 ///
@@ -344,7 +320,7 @@ impl From<Fault> for Value {
 /// # }
 /// ```
 #[async_trait::async_trait(?Send)]
-pub trait Device<P: Port>: private::Sealed {
+pub trait Device: private::Sealed {
     /// Protocol-specific error.
     type Error;
 
@@ -393,9 +369,6 @@ pub trait Device<P: Port>: private::Sealed {
         action: &Action,
         param: Option<&str>,
     ) -> Result<(), Self::Error>;
-
-    /// Returns a mutable reference to the underlying diagnostic interface.
-    fn interface(&mut self) -> &mut Interface<P>;
 }
 
 mod private {

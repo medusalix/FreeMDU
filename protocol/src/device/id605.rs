@@ -11,8 +11,12 @@
 use crate::{
     Port,
     device::{
-        Action, ActionKind, Date, Device, DeviceKind, Error, Fault, Interface, Property,
-        PropertyKind, Result, Value, private, utils,
+        Action, ActionKind, Date, Device, DeviceKind, Error, Fault, Property, PropertyKind, Value,
+        private, utils,
+    },
+    legacy::{
+        LegacyDevice, Result,
+        diagnostic::{self, BaudRate, Interface},
     },
 };
 use alloc::{boxed::Box, string::ToString};
@@ -529,13 +533,21 @@ impl<P: Port> Dishwasher<P> {
     }
 }
 
-#[async_trait::async_trait(?Send)]
-impl<P: Port> Device<P> for Dishwasher<P> {
-    type Error = P::Error;
+impl<P: Port> LegacyDevice for Dishwasher<P> {
+    type Port = P;
 
-    fn interface(&mut self) -> &mut Interface<P> {
-        &mut self.intf
+    fn max_baud_rate(&self) -> BaudRate {
+        BaudRate::Baud9600
     }
+
+    fn into_interface(self: Box<Self>) -> Interface<Self::Port> {
+        self.intf
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl<P: Port> Device for Dishwasher<P> {
+    type Error = diagnostic::Error<P::Error>;
 
     fn software_id(&self) -> u16 {
         self.software_id
@@ -574,7 +586,7 @@ impl<P: Port> Device<P> for Dishwasher<P> {
         &[ACTION_START_PROGRAM]
     }
 
-    async fn query_property(&mut self, prop: &Property) -> Result<Value, Self::Error> {
+    async fn query_property(&mut self, prop: &Property) -> Result<Value, P::Error> {
         match *prop {
             // General
             PROP_MANUFACTURING_DATE => Ok(self.query_manufacturing_date().await?.into()),
@@ -617,7 +629,7 @@ impl<P: Port> Device<P> for Dishwasher<P> {
         &mut self,
         action: &Action,
         param: Option<&str>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), P::Error> {
         match *action {
             ACTION_START_PROGRAM => match param {
                 None => self.start_program().await,

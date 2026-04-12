@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
     let mut port = freemdu::serial::open(&args.serial_port)?;
-    let mut dev = freemdu::legacy::connect(&mut port).await?;
+    let mut intf = freemdu::legacy::connect(&mut port).await?.into_interface();
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         println!("Reading EEPROM address {addr:04x}");
 
-        let data: [u8; 0x80] = dev.interface().read_eeprom(addr).await?;
+        let data: [u8; 0x80] = intf.read_eeprom(addr).await?;
 
         file.write_all(&data)?;
     }
