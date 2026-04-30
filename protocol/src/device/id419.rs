@@ -1,6 +1,7 @@
 //! Device support for W 8xx/9xx series washing machines.
 //!
-//! Supports appliances with software ID 419, which typically use an EDPW 206 board or similar.
+//! Supports appliances with software IDs 249 and 419,
+//! which typically use an EDPW 205/206 board or similar.
 //!
 //! A washing machine instance can be obtained using [`WashingMachine::connect`],
 //! giving access to all device-specific methods the appliance offers.
@@ -20,7 +21,7 @@ use strum::{Display, EnumString, FromRepr, VariantNames};
 
 macro_rules! compatible_software_ids {
     () => {
-        419
+        249 | 419
     };
 }
 pub(super) use compatible_software_ids;
@@ -539,7 +540,8 @@ impl<P: Read + Write> WashingMachine<P> {
     ///
     /// The program type is set according to the program selector position.
     pub async fn query_program_type(&mut self) -> Result<ProgramType, P::Error> {
-        // Program types are defined in a lookup table at address 0xa7a0.
+        // Program types are defined in a lookup table at address
+        // [0xa79b for ID 249, 0xa7a0 for ID 419].
         // The current type is determined by reading the value at 0x0001
         // to index into this table.
         ProgramType::from_repr(self.intf.read_memory(0x009e).await?)
@@ -552,7 +554,8 @@ impl<P: Read + Write> WashingMachine<P> {
     /// selector position and provided in `°C` (degrees Celsius).
     /// Some programs use a slightly lower temperature than selected.
     pub async fn query_program_temperature(&mut self) -> Result<u8, P::Error> {
-        // Program temperatures are defined in a lookup table at address 0xa7b6.
+        // Program temperatures are defined in a lookup table at address
+        // [0xa7b1 for ID 249, 0xa7b6 for ID 419].
         // The current temperature is determined by reading the value at 0x0001
         // to index into this table.
         Ok(self.intf.read_memory(0x009f).await?)
@@ -597,7 +600,8 @@ impl<P: Read + Write> WashingMachine<P> {
     /// and may not correspond exactly to the labels on the front panel.
     pub async fn query_program_spin_speed(&mut self) -> Result<u16, P::Error> {
         // The spin speed is calculated from the spin setting at 0x0011
-        // and the machine's programming configuration at 0x020d in the subroutine at 0xadf5.
+        // and the machine's programming configuration at 0x020d in the subroutine at
+        // [0xadf0 for ID 249, 0xadf5 for ID 419].
         let speed: u8 = self.intf.read_memory(0x00a6).await?;
 
         Ok(u16::from(speed) * 50)
@@ -605,7 +609,8 @@ impl<P: Read + Write> WashingMachine<P> {
 
     /// Queries the program phase.
     pub async fn query_program_phase(&mut self) -> Result<ProgramPhase, P::Error> {
-        // Program phases are defined in a lookup table at address 0xe96f.
+        // Program phases are defined in a lookup table at address
+        // [0xe90a for ID 249, 0xe96f for ID 419].
         // The phase is determined by reading the value at 0x0000 to index into this table,
         // keeping only the lower nibble of the resulting value.
         // This value is used to set the front panel indicator lights at 0x0068.
@@ -651,7 +656,8 @@ impl<P: Read + Write> WashingMachine<P> {
     ///
     /// The temperature is provided in `°C` (degrees Celsius).
     pub async fn query_temperature(&mut self) -> Result<(u8, u8), P::Error> {
-        // Temperatures are defined in a lookup table at address 0xde6a.
+        // Temperatures are defined in a lookup table at address
+        // [0xde09 for ID 249, 0xde6a for ID 419].
         let [target, current] = self.intf.read_memory(0x0138).await?;
 
         Ok((current, target))
@@ -661,10 +667,12 @@ impl<P: Read + Write> WashingMachine<P> {
     ///
     /// The water level is provided in `mmH₂O` (millimeters of water).
     pub async fn query_water_level(&mut self) -> Result<(u8, u8), P::Error> {
-        // Target water levels are defined in a lookup table at address 0xe623.
+        // Target water levels are defined in a lookup table at address
+        // [0xe5c2 for ID 249, 0xe623 for ID 419].
         // The current target is determined by reading the value at 0x0000 to index into this table,
         // although it also seems to depend on the program temperature and load level.
-        // In that case, the target is set from the lookup table at address 0xf042.
+        // In that case, the target is set from the lookup table at address
+        // [0xefd5 for ID 249, 0xf042 for ID 419].
         let [current, target] = self.intf.read_memory(0x003b).await?;
 
         Ok((current, target))
@@ -674,9 +682,11 @@ impl<P: Read + Write> WashingMachine<P> {
     ///
     /// The speed is provided in `rpm` (revolutions per minute).
     pub async fn query_tachometer_speed(&mut self) -> Result<(u16, u16), P::Error> {
-        // The target speed is selected from a lookup table at 0xe1ad,
+        // The target speed is selected from a lookup table at
+        // [0xe14c for ID 249, 0xe1ad for ID 419],
         // based on the value of the memory at 0x020b multiplied by 2.
-        // Motor control calculations are performed in a subroutine at 0xb9cb.
+        // Motor control calculations are performed in a subroutine at
+        // [0xb9c4 for ID 249, 0xb9cb for ID 419].
         let speed: [u8; 5] = self.intf.read_memory(0x0091).await?;
         let current = u32::from_le_bytes([speed[0], speed[1], speed[2], 0x00]);
         let target = u32::from_le_bytes([speed[3], speed[4], 0x00, 0x00]);
@@ -694,7 +704,8 @@ impl<P: Read + Write> WashingMachine<P> {
     /// This function returns an error if no program has been chosen
     /// or a program is already running.
     pub async fn start_program(&mut self) -> Result<(), P::Error> {
-        // Programs are managed by a state machine subroutine at 0xad38.
+        // Programs are managed by a state machine subroutine at
+        // [0xad33 for ID 249, 0xad38 for ID 419].
         // The current state is stored at 0x00a5. Known state values include:
         //   0x00: no program selected or running
         //   0x01: program selected and ready to start
