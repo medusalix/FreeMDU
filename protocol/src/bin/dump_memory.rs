@@ -1,28 +1,55 @@
+use clap::Parser;
 use std::{
     error::Error,
     fs::OpenOptions,
     io::{Seek, SeekFrom, Write},
+    num::ParseIntError,
 };
+
+#[derive(Parser, Debug)]
+#[command(version, about)]
+struct Args {
+    /// Start address (hex format, e.g. `0x0000_0000`)
+    #[arg(short, long, value_parser = parse_hex, default_value = "0x0000_0000")]
+    start: u32,
+
+    /// End address (hex format, e.g. `0x0000_ffff`)
+    #[arg(short, long, value_parser = parse_hex, default_value = "0x0000_ffff")]
+    end: u32,
+
+    /// Output filename
+    #[arg(short, long, default_value = "memory_dump.bin")]
+    output: String,
+
+    /// Serial port path (e.g. /dev/ttyACM0)
+    serial_port: String,
+}
+
+fn parse_hex(num: &str) -> Result<u32, ParseIntError> {
+    // Remove underscores
+    let num = num.replace('_', "");
+
+    // Convert into u32 without 0x prefix
+    u32::from_str_radix(num.strip_prefix("0x").unwrap_or(&num), 16)
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
 
-    // Adjust address range here
-    const START: u32 = 0x0000_0000;
-    const END: u32 = 0x0000_ffff;
+    let args = Args::parse();
 
-    let mut port = freemdu::serial::open("/dev/ttyACM0")?;
+    let mut port = freemdu::serial::open(&args.serial_port)?;
     let mut dev = freemdu::device::connect(&mut port).await?;
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open("memory_dump.bin")?;
+        .open(&args.output)?;
 
     // Resume dumping process if previously interrupted
     let offset: u32 = file.seek(SeekFrom::End(0))?.try_into()?;
 
-    for addr in (START + offset..=END).step_by(0x80) {
+    for addr in (args.start + offset..=args.end).step_by(0x80) {
         println!("Reading memory address {addr:08x}");
 
         let data: [u8; 0x80] = dev.interface().read_memory(addr).await?;

@@ -13,17 +13,20 @@ This crate can be used in `no_std` environments and embedded projects, but an al
 When adding this crate as a dependency, the following optional features can be specified (all disabled by default):
 
 - **`native-serial`**: enables a serial port implementation based on the [`serial2-tokio`](https://crates.io/crates/serial2-tokio) crate (requires `std`)
+- **`cli-tools`**: enables all dependencies required for the CLI tools (including the `native-serial` feature)
 
-## Examples
+## Command-line tools
 
-Several examples are provided to demonstrate the crate's functionality:
+Several tools are provided to work with your devices:
 
-- **`find_keys`**: finds the diagnostic keys of a device using a brute-force search
+- **`find_keys`**: finds the diagnostic keys of a device using a list of known keys (falling back to brute-force search)
 - **`dump_memory`**: reads RAM and ROM data from a supported device and writes them to a file
 - **`dump_eeprom`**: reads the EEPROM contents from a supported device and writes them to a file
 
-An example can be executed with the following command, replacing `<EXAMPLE>` with the desired example name:
+A tool can be executed with the following command, replacing `<BIN>` with the desired tool name:
 
 ```shell
-cargo run --all-features --example <EXAMPLE>
+cargo run --features cli-tools --bin <BIN>
 ```
+
+All tools accept the `--help` flag, providing further information about the supported arguments.
