@@ -17,11 +17,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 async-trait = { version = "0.1.92" }
 bitflags = { version = "2.13.2" }
 bitflags-derive = "0.0.5"
+clap = { version = "4.6.10", features = ["derive"], optional = true }
 embedded-io-adapters = { version = "0.7.0", features = ["tokio-1"], optional = true }
 embedded-io-async = "0.7.0"
+env_logger = { version = "0.11.11", optional = true }
 log = "0.4.35"
 serial2-tokio = { version = "0.1.26", optional = true }
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time"], optional = true }
 
 [dev-dependencies]
 env_logger = "0.11.11"
@@ -29,19 +32,20 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 
 [features]
 native-serial = ["dep:serial2-tokio", "dep:embedded-io-adapters"]
+cli-tools = ["native-serial", "dep:env_logger", "dep:clap", "dep:tokio"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 missing_errors_doc = "allow"
 
-[[example]]
+[[bin]]
 name = "find_keys"
-required-features = ["native-serial"]
+required-features = ["cli-tools"]
 
-[[example]]
+[[bin]]
 name = "dump_memory"
-required-features = ["native-serial"]
+required-features = ["cli-tools"]
 
-[[example]]
+[[bin]]
 name = "dump_eeprom"
-required-features = ["native-serial"]
+required-features = ["cli-tools"]
