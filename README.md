@@ -29,6 +29,7 @@ The following table lists the software IDs and device/board combinations that ha
 
 | Software ID | Device         | Board      | Microcontroller           | Optical interface location   | Status             |
 |-------------|----------------|------------|---------------------------|------------------------------|--------------------|
+| 132         | W 908          | EDPW 122   | Mitsubishi M37451MC       | *Check inlet (PC)* indicator | 🟢 Fully supported |
 | 218         | W 985          | EDPW 213   | Mitsubishi M37451MC       | *Check inlet (PC)* indicator | 🟢 Fully supported |
 | 249         | W 963          | EDPW 205   | Mitsubishi M37451MC       | *Check inlet (PC)* indicator | 🟢 Fully supported |
 | 324         | W 980          | EDPW 213   | Mitsubishi M37451MC       | *Check inlet (PC)* indicator | 🟢 Fully supported |
