@@ -23,7 +23,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_millis(100);
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
-    /// Serial port path (e.g. /dev/ttyACM0)
+    /// Serial port path (e.g. /dev/ttyACM0).
     serial_port: String,
 }
 

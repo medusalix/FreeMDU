@@ -9,23 +9,22 @@ use std::{
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
-    /// Start address (hex format, e.g. `0x0000`)
+    /// Start address (hex format, e.g. `0x0000`).
     #[arg(short, long, value_parser = parse_hex, default_value = "0x0000")]
     start: u16,
-
-    /// End address (hex format, e.g. `0x07ff`)
+    /// End address (hex format, e.g. `0x07ff`).
     #[arg(short, long, value_parser = parse_hex, default_value = "0x07ff")]
     end: u16,
-
-    /// Use byte addressing instead of word addressing (for newer appliances)
+    /// Use byte addressing instead of word addressing (for newer appliances).
     #[arg(short, long, default_value = "false")]
     byte_addressing: bool,
-
-    /// Output filename
+    /// Output filename.
     #[arg(short, long, default_value = "eeprom_dump.bin")]
     output: String,
-
-    /// Serial port path (e.g. /dev/ttyACM0)
+    /// Maximum baud rate for device communication (e.g. 19200 baud).
+    #[arg(short, long, value_name = "RATE", default_value = "2400")]
+    max_baud_rate: u32,
+    /// Serial port path (e.g. /dev/ttyACM0).
     serial_port: String,
 }
 
@@ -44,7 +43,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
 
     let mut port = freemdu::serial::open(&args.serial_port)?;
-    let mut intf = freemdu::legacy::connect(&mut port, 2400)
+    let mut intf = freemdu::legacy::connect(&mut port, args.max_baud_rate)
         .await?
         .into_interface();
     let mut file = OpenOptions::new()
